@@ -1,0 +1,116 @@
+name: Linux CI and release
+
+on:
+  pull_request:
+    branches: [main, develop]
+  push:
+    branches: ['release/**', 'hotfix/**']
+    tags: ['v*.*.*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 55
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: always
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the release version and branch
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$GITHUB_REF_NAME" == "v$version" ]]
+          git merge-base --is-ancestor HEAD origin/main
+      - name: Install Linux build requirements
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential clang pkg-config libssl-dev libfontconfig1-dev libfreetype-dev libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev desktop-file-utils shellcheck
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+          echo "compiler=$(rustc -V | cut -d' ' -f2)" >> "$GITHUB_ENV"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/release
+          key: linux-x64-${{ env.compiler }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: linux-x64-${{ env.compiler }}-${{ hashFiles('Cargo.lock') }}-
+      - name: Check code and scripts
+        run: |
+          cargo fmt --check
+          shellcheck -S warning install.sh scripts/*.sh tests/*.sh
+          cargo clippy --locked --release --all-targets --no-deps -- -D warnings
+      - name: Build and test
+        run: |
+          cargo build --locked --release
+          cargo test --locked --release
+          ./scripts/package.sh
+          ./tests/install.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: airarco-linux-x86_64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  audio:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        server: [pipewire, pulse]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: airarco-linux-x86_64
+          path: dist/
+      - name: Test the packaged executable with a private audio server
+        env:
+          AIRARCO_SERVER: ${{ matrix.server }}
+        run: |
+          if [[ $AIRARCO_SERVER == pulse ]]; then deps=(pulseaudio); else deps=(pipewire pipewire-bin pipewire-pulse wireplumber); fi
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends dbus jq libxcb1 libxkbcommon-x11-0 pulseaudio-utils "${deps[@]}"
+          (cd dist && sha256sum -c SHA256SUMS && tar -xzf airarco-linux-x86_64.tar.gz)
+          AIRARCO_BIN="$PWD/dist/AirArco/bin/airarco" ./tests/virtual.sh
+
+  publish:
+    needs: [build, audio]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: airarco-linux-x86_64
+          path: dist/
+      - name: Publish tested archive, installer and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum -c SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "AirArco $GITHUB_REF_NAME" --generate-notes \
+            airarco-linux-x86_64.tar.gz install.sh SHA256SUMS

@@ -32,7 +32,7 @@ if [[ -z ${VK_DRIVER_FILES:-} ]]; then
   done
 fi
 await_condition() {
-  for attempt in {1..80}; do if "$@"; then return 0; fi; sleep .1; done
+  for _ in {1..80}; do if "$@"; then return 0; fi; sleep .1; done
   echo "Timeout waiting for $*" >&2
   return 1
 }
@@ -60,7 +60,7 @@ panel_up() { pgrep -P "$agent" -x airarco >/dev/null; }
 panel_down() { ! panel_up; }
 await_condition panel_up
 if [[ "$1" = x11 ]]; then
-  mapped() { xprop -root _NET_ACTIVE_WINDOW | grep -q '0x[1-9a-f]'; }
+  mapped() { grep -q '0x[1-9a-f]' < <(xprop -root _NET_ACTIVE_WINDOW); }
   await_condition mapped
   xprop -id "$(xprop -root _NET_ACTIVE_WINDOW | awk '{print $NF}')" _NET_WM_NAME | grep AirArco
   xmessage -timeout 4 test >"$root/other.log" 2>&1 & pids+=("$!")
