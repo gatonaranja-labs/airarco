@@ -1,0 +1,93 @@
+<p align="center">
+  <img src="assets/brand/readme.png" width="480" alt="AirArco">
+</p>
+
+# AirPlay audio for Linux
+
+Choose where your computer plays audio, control individual speakers, and send the same stream to multiple AirPlay audio receivers. AirArco is written in Rust using GPUI. It runs locally on Wayland and X11. The interface is in Spanish.
+
+## Install
+
+Download and extract **airarco-linux-x86_64.tar.gz** from [Releases](https://github.com/gatonaranja-labs/airarco/releases/latest), then run these commands inside the extracted AirArco folder as your regular desktop user.
+
+```sh
+./install.sh --dry-run
+./install.sh
+~/.local/bin/airarco
+```
+
+You can also download just the release's `install.sh` into an empty folder. Run `bash install.sh` with an authenticated GitHub CLI that can read the repository. This mode downloads the latest x86-64 release and verifies its archive against the release's SHA256SUMS.
+
+The installer detects PipeWire or PulseAudio and proposes packages for the following desktop distributions.
+
+| Family | Package manager |
+| --- | --- |
+| Arch, CachyOS, Manjaro | pacman |
+| Debian, Ubuntu, Linux Mint | apt |
+| Fedora | dnf |
+
+It asks before using sudo to install packages or start Avahi. The app, launcher and icons install for your user. Your existing audio server keeps running. Some newly installed services may need a new login. The installer leaves the firewall and login preferences alone.
+
+| Option | Behavior |
+| --- | --- |
+| `--dry-run` | Print a plan without writing files or installing packages |
+| `--audio pulse` or `--audio pipewire` | Select the dependency set manually |
+| `--deps-only` | Prepare dependencies and skip the application install |
+| `--no-deps` | Install the application with no package or service changes |
+| `--yes` | Accept dependency and service prompts |
+| `--debug` | Build the development profile in a source checkout |
+
+### Other Linux systems and source builds
+
+The archive targets x86-64 Linux with glibc. For other architectures, try a source build with recent stable Rust, Cargo, a native compiler, pkg-config, Clang, OpenSSL and development libraries for Wayland, X11, XCB, xkbcommon, xkbcommon-x11, Fontconfig and FreeType. On supported distributions, running the installer inside the checkout installs build dependencies, offers rustup if needed and runs `cargo build --locked --release`.
+
+On other distributions or immutable desktops, install the runtime and audio requirements using native system tools, then use `./install.sh --no-deps`. You need Bash, coreutils, a recent `pactl` with JSON support, Avahi, and an audio server with RAOP modules. The desktop UI uses Vulkan, Fontconfig, FreeType, XCB, xkbcommon, xkbcommon-x11 and your display server's client libraries. GLib's gdbus and libnotify provide optional desktop integration.
+
+## Open the controls
+
+- Start **AirArco** from your application launcher. Drag the title to move a standalone panel. Escape goes back or closes it. Closing the panel leaves the audio agent running.
+- Click the tray icon to toggle the popup. The popup closes when it loses focus. Hosts that present a menu on left click offer **Abrir AirArco**. Select **Salir de AirArco** in settings or the tray menu to stop the agent.
+- If your desktop has no tray, bind `~/.local/bin/airarco --toggle` to any shortcut or panel button. The launcher also provides toggle and quit actions where supported. On GNOME, [AppIndicator and KStatusNotifierItem Support](https://extensions.gnome.org/extension/615/appindicator-support/) is an optional way to add the icon.
+- **Abrir al iniciar sesión** creates an XDG autostart entry. On minimal window managers that skip XDG autostart, add `~/.local/bin/airarco --tray` to your session startup commands. No systemd user service is required.
+
+The tray uses the unboxed AirArco symbol in seven sizes. Set `AIRARCO_PANEL=light` or `AIRARCO_PANEL=dark` when starting the agent if the panel background differs from the desktop color scheme. Launchers use the separate navy and mint icon. The brand assets come from the AirArco Resonance kit.
+
+AirArco uses StatusNotifierItem over D-Bus when available. X11 requests placement at the tray click when the host supplies coordinates. On Wayland only compositors exposing compatible placement protocols, such as Plasma, can anchor this panel directly to the icon. Other compositors choose the position. You can move the panel by dragging its title where the window manager permits. The dark glass surface stays readable when desktop blur is unavailable.
+
+## Audio and discovery
+
+Use one of these audio setups with Avahi running and the receivers on the same network.
+
+- **PipeWire** with its PulseAudio compatibility server, session manager, RAOP discovery and sink modules, and command line tools including `pactl`, `pw-dump` and `pw-config`.
+- **PulseAudio** with `pactl` supporting JSON output, `module-raop-discover`, `module-raop-sink` and `module-combine-sink`.
+
+AirArco detects the running server. It tries to load RAOP discovery when the server, modules and Avahi are ready. On PipeWire it can add a user drop-in at `~/.config/pipewire/pipewire.conf.d/85-airarco.conf` if needed. With native PulseAudio it loads discovery for the current audio session. Use the settings button to check missing components. Package commands for Arch derivatives, Debian/Ubuntu and Fedora are suggestions for review. The running app never uses sudo or edits firewall rules. UFW diagnostics are optional and depend on readable kernel logs.
+
+**Playback** — Pick an output by name, drag its slider or click its speaker to mute. Use **Reproducir en ambos** for two receivers or **Agrupar salidas** to choose a subset. Start playback in your usual application. AirArco switches the default output and moves ordinary playback streams from the previous default. Applications pinned to other devices may require manual routing. Use **Este equipo** for local playback.
+
+**Multiple receivers** — AirArco creates a temporary combined output. Synchronization depends on the audio server, receivers and network. When all selected destinations can be identified as locally controllable Sonos rooms, **Usar grupos Sonos** can use native grouping instead. This needs network metadata that is typically available with PipeWire. The agent checks the group when streaming starts. Grouping can interrupt TV audio. **Separar grupo Sonos** removes rooms that AirArco added if they still have the same coordinator. It cannot restore external sources or music queues.
+
+**Scope** — AirArco controls audio receivers that the selected RAOP backend can open. AirPlay 2-only devices, password or PIN pairing, protected media, video and screen mirroring are outside this scope.
+
+## Commands and tests
+
+`airarco status` prints JSON with device IDs and setup information. Other commands include `setup`, `route ID...`, `mix ID...` (force a combined output), `volume ID 0-100`, `mute ID true|false`, `release`, `--tray`, `--toggle`, `--quit` and `--panel` (standalone view).
+
+```sh
+cargo build --locked
+cargo test --locked
+cargo clippy --locked --all-targets --no-deps -- -D warnings
+./tests/virtual.sh
+AIRARCO_SERVER=pulse ./tests/virtual.sh
+./tests/desktop.sh
+```
+
+The audio tests use private audio servers, a silent stream and simulated speakers. They need jq, D-Bus, pactl, pacat and either PipeWire with WirePlumber or PulseAudio. The desktop tests use Xvfb, Openbox, xprop, xmessage, a recent Weston with headless fake seat support, weston-simple-shm, procps and software Vulkan (Mesa Lavapipe). Set `AIRARCO_BIN` to an absolute executable path to test a packaged build.
+
+The `compat/xattr` adapter lets GPUI's archive dependency call xattr 1.x on Linux.
+
+See [Git Flow and releases](CONTRIBUTING.md) for branch conventions, packaging and GitHub Actions.
+
+## Remove
+
+Separate managed groups, select a local output, disable **Abrir al iniciar sesión** and quit. Remove `~/.local/bin/airarco`. Under your XDG data directory (usually `~/.local/share`), remove `applications/airarco.desktop` and the AirArco launcher and tray icons under `icons/hicolor/`. Preferences and group state live under the XDG config and state directories in `airarco/`. Remove the PipeWire drop-in only if AirArco created it and you want to stop discovery next session.
