@@ -1,9 +1,10 @@
 use crate::{
     audio::{self, Action, Device, Status},
     config, popup,
+    update::{self, Phase, Request},
 };
 use gpui::{Context, prelude::*, *};
-use std::{borrow::Cow, cell::Cell, io::Read, rc::Rc, sync::mpsc, thread, time::Duration};
+use std::{borrow::Cow, cell::Cell, io::BufRead, rc::Rc, sync::mpsc, thread, time::Duration};
 const WHITE: u32 = 0xfaf9f4;
 const DIM: u32 = 0xc9cdd2;
 const ACCENT: u32 = 0xb1f5d5;
@@ -73,6 +74,35 @@ fn text(s: impl Into<SharedString>, n: f32, c: u32) -> Div {
         .text_color(rgb(c))
         .child(s.into())
 }
+fn switch(label: &'static str, checked: bool) -> Stateful<Div> {
+    row()
+        .id(label)
+        .h(px(36.))
+        .px(px(3.))
+        .justify_between()
+        .cursor_pointer()
+        .child(text(label, 14., WHITE).font_weight(FontWeight::MEDIUM))
+        .child(
+            row()
+                .w(px(41.))
+                .h(px(24.))
+                .p(px(3.))
+                .rounded_full()
+                .bg(if checked {
+                    rgba(0x63c8a0ff)
+                } else {
+                    rgba(0xffffff36)
+                })
+                .when(checked, |s| s.justify_end())
+                .child(
+                    div()
+                        .size(px(18.))
+                        .rounded_full()
+                        .bg(rgb(WHITE))
+                        .shadow_sm(),
+                ),
+        )
+}
 fn glass(a: u32, b: u32) -> Background {
     linear_gradient(
         140.,
@@ -136,6 +166,7 @@ type Reply = (Status, Option<String>, bool);
 struct Panel {
     status: Status,
     settings: bool,
+    updates: Option<update::View>,
     anchored: bool,
     native: bool,
     selecting: bool,
@@ -152,8 +183,30 @@ impl Panel {
         let (reply, queue) = async_channel::unbounded::<Option<Reply>>();
         if std::env::var_os("AIRARCO_PARENT").is_some() {
             let tell = reply.clone();
+            let (state, changes) = async_channel::unbounded::<update::View>();
+            cx.spawn(async move |this, cx| {
+                while let Ok(view) = changes.recv().await {
+                    if this
+                        .update(cx, |this, cx| {
+                            this.updates = Some(view);
+                            cx.notify();
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .detach();
             thread::spawn(move || {
-                let _ = std::io::stdin().read_exact(&mut [0u8; 1]);
+                for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+                    let Ok(view) = serde_json::from_str(&line) else {
+                        break;
+                    };
+                    if state.send_blocking(view).is_err() {
+                        break;
+                    }
+                }
                 let _ = tell.send_blocking(None);
             });
         }
@@ -228,6 +281,7 @@ impl Panel {
         Self {
             status: Status::default(),
             settings: false,
+            updates: None,
             anchored,
             native: config::native_groups(),
             selecting: false,
@@ -612,9 +666,58 @@ impl Panel {
         }
         list
     }
+    fn update_request(&mut self, request: &Request, cx: &mut Context<Self>) {
+        if let Err(e) = crate::tray::update_request(request) {
+            self.notice = Some(e.to_string());
+            cx.notify();
+        }
+    }
+
     fn options(&self, cx: &mut Context<Self>) -> Div {
         let s = &self.status.setup;
         let mut list = col().gap(px(12.)).w_full();
+        if let Some(view) = &self.updates {
+            let automatic = view.automatic;
+            let available = matches!(view.phase, Phase::Available(_));
+            let mut button = pill(&view.label(), available);
+            if let Some(request) = view.action() {
+                button = button.on_click(cx.listener(move |this, _, _, cx| {
+                    this.update_request(&request, cx);
+                }));
+            } else {
+                button = button.opacity(0.7).cursor_default();
+            }
+            list = list.child(
+                col()
+                    .gap(px(7.))
+                    .child(
+                        row()
+                            .w_full()
+                            .justify_between()
+                            .child(
+                                text(format!("AirArco v{}", update::VERSION), 14., WHITE)
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            )
+                            .child(text(
+                                if available {
+                                    "Nueva versión"
+                                } else {
+                                    "Actualizaciones"
+                                },
+                                12.,
+                                if available { ACCENT } else { DIM },
+                            )),
+                    )
+                    .child(button)
+                    .child(
+                        switch("Búsqueda automática", automatic).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.update_request(&Request::Automatic(!automatic), cx);
+                            },
+                        )),
+                    ),
+            );
+        }
         let mut block = col()
             .rounded(px(18.))
             .bg(rgba(0xffffff12))
@@ -658,51 +761,25 @@ impl Panel {
                     .on_click(cx.listener(|this, _, _, cx| this.send(Action::Setup, cx))),
             );
         }
-        for (label, checked, auto) in [
-            ("Abrir al iniciar sesión", s.startup, true),
-            ("Usar grupos Sonos", self.native, false),
-        ] {
-            list = list.child(
-                row()
-                    .id(label)
-                    .h(px(36.))
-                    .px(px(3.))
-                    .justify_between()
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if auto {
-                            this.send(Action::Startup(!checked), cx);
-                        } else {
-                            match config::prefer_native(!checked) {
-                                Ok(()) => this.native = !checked,
-                                Err(e) => this.notice = Some(e.to_string()),
-                            }
-                            cx.notify();
-                        }
-                    }))
-                    .child(text(label, 14., WHITE).font_weight(FontWeight::MEDIUM))
-                    .child(
-                        row()
-                            .w(px(41.))
-                            .h(px(24.))
-                            .p(px(3.))
-                            .rounded_full()
-                            .bg(if checked {
-                                rgba(0x63c8a0ff)
-                            } else {
-                                rgba(0xffffff36)
-                            })
-                            .when(checked, |s| s.justify_end())
-                            .child(
-                                div()
-                                    .size(px(18.))
-                                    .rounded_full()
-                                    .bg(rgb(WHITE))
-                                    .shadow_sm(),
-                            ),
-                    ),
-            );
-        }
+        let startup = s.startup;
+        let native = self.native;
+        list = list
+            .child(
+                switch("Abrir al iniciar sesión", startup).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.send(Action::Startup(!startup), cx);
+                    },
+                )),
+            )
+            .child(switch("Usar grupos Sonos", native).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    match config::prefer_native(!native) {
+                        Ok(()) => this.native = !native,
+                        Err(e) => this.notice = Some(e.to_string()),
+                    }
+                    cx.notify();
+                },
+            )));
         list = list.child(text(
             "Con otras marcas, el sistema duplica el audio. La sincronía depende de cada receptor.",
             13.,

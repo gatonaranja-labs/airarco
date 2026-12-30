@@ -6,6 +6,7 @@ mod platform;
 mod popup;
 mod sonos;
 mod tray;
+mod update;
 use anyhow::{Context, Result, bail};
 use audio::Action;
 fn main() -> Result<()> {
@@ -20,6 +21,7 @@ fn main() -> Result<()> {
                 None
             });
         }
+        Some("--check-updates") => return update::check_cli(),
         Some("--tray") => return tray::run(tray::Launch::Background),
         Some("--toggle") => return tray::run(tray::Launch::Toggle),
         Some("--quit") => return tray::run(tray::Launch::Quit),
@@ -39,7 +41,7 @@ fn main() -> Result<()> {
         }
         Some("--help" | "-h") => {
             println!(
-                "airarco [--version | --tray | --toggle | --quit | --panel | status | setup | route ID... | mix ID... | volume ID 0-100 | mute ID true/false | release]"
+                "airarco [--version | --check-updates | --tray | --toggle | --quit | --panel | status | setup | route ID... | mix ID... | volume ID 0-100 | mute ID true/false | release]"
             );
             return Ok(());
         }

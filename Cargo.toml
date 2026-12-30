@@ -1,19 +1,24 @@
 [package]
 name = "airarco"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
 description = "AirPlay audio controls for Linux desktops"
 repository = "https://github.com/gatonaranja-labs/airarco"
 
 [dependencies]
 anyhow = "1"
+flate2 = "1"
+semver = "1"
+sha2 = "0.10"
+tar = { version = "0.4", default-features = false }
+tempfile = "3"
 png = "0.17.16"
 gpui = { version = "0.2.2", default-features = false, features = ["wayland", "x11", "font-kit"] }
 ksni = { version = "0.3", features = ["blocking"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 roxmltree = "0.21"
-ureq = {version = "3", default-features = false}
+ureq = { version = "3", default-features = false, features = ["rustls"] }
 async-channel = "2"
 raw-window-handle = "0.6"
 wayland-client = { version = "0.31", features = ["system"] }
