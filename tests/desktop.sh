@@ -53,6 +53,8 @@ else
 fi
 sleep .5
 kill -0 "$wm"
+mkdir -p "$XDG_CONFIG_HOME/airarco"
+touch "$XDG_CONFIG_HOME/airarco/updates-disabled"
 "$exe" --tray >"$root/airarco.log" 2>&1 & agent=$!; pids+=("$agent")
 await_condition test -S "$root/airarco.sock"
 "$exe" --toggle

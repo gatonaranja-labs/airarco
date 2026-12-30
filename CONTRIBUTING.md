@@ -20,3 +20,7 @@ git push origin "v$version"
 The Linux workflow checks the tag against the manifest and the history of `main`. It builds on Ubuntu 22.04, verifies the application and desktop entry in a temporary home, then tests the same archive with private PipeWire and PulseAudio servers on Ubuntu 24.04. Only the publish job can create a release. A manual workflow dispatch tests the build without publishing.
 
 To inspect an archive locally, run `cargo build --locked --release`, `./scripts/package.sh` and `./tests/install.sh`. The package script needs Python 3 and GNU tar. The installer tests need desktop-file-utils. Release assets are the x86-64 archive, standalone Bash installer and SHA256SUMS.
+
+## Compatibility with in-app updates
+
+Use stable tags of the form `vX.Y.Z`. The updater reads the public GitHub latest release and expects one `airarco-linux-x86_64.tar.gz` asset with a SHA-256 digest, up to 64 MiB compressed and 192 MiB unpacked. Keep the executable as a regular file at `AirArco/bin/airarco` with `--version` printing `AirArco X.Y.Z` and `--tray` starting the agent. The updater replaces only this file. Keep it compatible with the dependencies, launcher and icons from older installations.
