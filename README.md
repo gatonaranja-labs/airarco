@@ -8,15 +8,15 @@ Choose where your computer plays audio, control individual speakers, and send th
 
 ## Install
 
-Download and extract **airarco-linux-x86_64.tar.gz** from [Releases](https://github.com/gatonaranja-labs/airarco/releases/latest), then run these commands inside the extracted AirArco folder as your regular desktop user.
+On x86-64 Linux with glibc, run this command in a terminal as your regular desktop user.
 
 ```sh
-./install.sh --dry-run
-./install.sh
-~/.local/bin/airarco
+curl -fsSL https://github.com/gatonaranja-labs/airarco/releases/latest/download/install.sh | bash
 ```
 
-You can also download just the release's `install.sh` into an empty folder. Run `bash install.sh` with an authenticated GitHub CLI that can read the repository. This mode downloads the latest x86-64 release and verifies its archive against the release's SHA256SUMS.
+Open **AirArco** from the application menu or run `~/.local/bin/airarco`. The installer uses public HTTPS downloads and verifies the archive against the release’s SHA256SUMS before extracting it. No GitHub account, GitHub CLI or Rust toolchain is required for the binary install.
+
+To preview the installation, append `-s -- --dry-run` after `bash`. To skip system package and service changes, append `-s -- --no-deps`. You can also [download the installer or archive](https://github.com/gatonaranja-labs/airarco/releases/latest), review the script and run `bash install.sh` locally.
 
 The installer detects PipeWire or PulseAudio and proposes packages for the following desktop distributions.
 
@@ -26,7 +26,7 @@ The installer detects PipeWire or PulseAudio and proposes packages for the follo
 | Debian, Ubuntu, Linux Mint | apt |
 | Fedora | dnf |
 
-It asks before using sudo to install packages or start Avahi. The app, launcher and icons install for your user. Your existing audio server keeps running. Some newly installed services may need a new login. The installer leaves the firewall and login preferences alone.
+If dependencies are missing or Avahi needs to start, the installer asks before using sudo. Your computer may prompt for your local administrator password. The app, launcher and icons install for your user. Your existing audio server keeps running. Some newly installed services may need a new login. The installer leaves the firewall and login preferences alone.
 
 | Option | Behavior |
 | --- | --- |
