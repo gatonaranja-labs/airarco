@@ -28,7 +28,9 @@ else
   pipewire >"$root/server.log" 2>&1 & pids+=("$!")
   sleep .4
   pipewire-pulse >>"$root/server.log" 2>&1 & pids+=("$!")
-  wireplumber -p policy >>"$root/server.log" 2>&1 & pids+=("$!")
+  wp=()
+  if grep -q -- '--profile' < <(wireplumber --help 2>&1); then wp=(-p policy); fi
+  wireplumber "${wp[@]}" >>"$root/server.log" 2>&1 & pids+=("$!")
   sleep .75
   a=raop_sink.A.local.192.0.2.1.7000
   b=raop_sink.B.local.192.0.2.2.7000
@@ -63,7 +65,7 @@ check_route pc
 "$exe" volume "$b" 29
 "$exe" mute "$b" true
 "$exe" status | jq -e --arg id "$b" '.devices[]|select(.id==$id)|.muted and .volume==29'
-! pactl list short modules | grep -q 'airarco_mix_'
+if grep -q 'airarco_mix_' < <(pactl list short modules); then exit 1; fi
 if "$exe" route "$a" missing-device; then exit 1; fi
 [[ $(pactl get-default-sink) == pc ]]
 echo "OK: discovery, single, simultaneous, stream routing, volume, mute, cleanup and disconnect."

@@ -101,7 +101,9 @@ fn decode(bytes: &[u8]) -> ksni::Icon {
     let info = reader.next_frame(&mut data).expect("tray frame");
     assert_eq!(info.color_type, png::ColorType::Rgba);
     // StatusNotifierItem specifies network-order ARGB. PNG exports RGBA.
-    data.chunks_exact_mut(4)
+    data.as_chunks_mut::<4>()
+        .0
+        .iter_mut()
         .for_each(|rgba| rgba.rotate_right(1));
     ksni::Icon {
         width: info.width as i32,
@@ -129,7 +131,9 @@ mod tests {
                 assert!(
                     image
                         .data
-                        .chunks_exact(4)
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
                         .any(|p| p[0] == 255 && p[1..] == ink)
                 );
             }
