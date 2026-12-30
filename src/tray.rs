@@ -2,6 +2,7 @@ use crate::{
     audio::{self, Action, Status},
     brand::PanelTone,
     config, sonos,
+    update::{self, Report, Request, View},
 };
 use anyhow::Result;
 use ksni::{MenuItem, blocking::TrayMethods, menu::StandardItem};
@@ -32,6 +33,8 @@ struct PanelRequest {
 enum Event {
     Open(PanelRequest),
     Act(Action),
+    Update(Request),
+    Progress(Report),
     Changed,
     Quit,
 }
@@ -39,6 +42,7 @@ struct Tray {
     tx: Sender<Event>,
     status: Status,
     tone: PanelTone,
+    updates: View,
 }
 impl Tray {
     fn action(label: String, action: Action) -> MenuItem<Self> {
@@ -120,6 +124,21 @@ impl ksni::Tray for Tray {
         }
         items.push(MenuItem::Separator);
         items.push(Self::action("Buscar dispositivos".into(), Action::Refresh));
+        let action = self.updates.action();
+        items.push(
+            StandardItem {
+                label: self.updates.label(),
+                enabled: action.is_some(),
+                icon_name: "software-update-available".into(),
+                activate: Box::new(move |t: &mut Self| {
+                    if let Some(request) = &action {
+                        let _ = t.tx.send(Event::Update(request.clone()));
+                    }
+                }),
+                ..Default::default()
+            }
+            .into(),
+        );
         items.push(
             StandardItem {
                 label: "Salir de AirArco".into(),
@@ -133,12 +152,27 @@ impl ksni::Tray for Tray {
         items
     }
 }
-fn toggle(panel: &mut Option<Child>, request: PanelRequest) -> Result<()> {
+pub fn update_request(request: &Request) -> Result<()> {
+    let path = config::runtime_dir()?.join("airarco.sock");
+    let msg = format!("update\n{}", serde_json::to_string(request)?);
+    UnixDatagram::unbound()?.send_to(msg.as_bytes(), path)?;
+    Ok(())
+}
+
+fn panel_status(panel: &mut Option<Child>, updates: &View) {
+    if let Some(stdin) = panel.as_mut().and_then(|p| p.stdin.as_mut())
+        && let Ok(msg) = serde_json::to_string(updates)
+    {
+        let _ = writeln!(stdin, "{msg}");
+    }
+}
+
+fn toggle(panel: &mut Option<Child>, updates: &View, request: PanelRequest) -> Result<()> {
     if let Some(child) = panel
         && child.try_wait()?.is_none()
     {
         if let Some(stdin) = child.stdin.as_mut() {
-            let _ = stdin.write_all(b"x");
+            let _ = stdin.write_all(b"x\n");
         }
         return Ok(());
     }
@@ -159,13 +193,18 @@ fn toggle(panel: &mut Option<Child>, request: PanelRequest) -> Result<()> {
             .env("AIRARCO_PARENT", "1")
             .spawn()?,
     );
+    panel_status(panel, updates);
     Ok(())
 }
 fn notify(message: &str) {
     eprintln!("AirArco: {message}");
-    let _ = Command::new("notify-send")
-        .args(["-a", "AirArco", "AirArco", message])
-        .status();
+    // A stalled notification daemon must not block tray or audio commands.
+    let message = message.to_owned();
+    thread::spawn(move || {
+        let _ = Command::new("timeout")
+            .args(["5s", "notify-send", "-a", "AirArco", "AirArco", &message])
+            .status();
+    });
 }
 fn watch(tx: Sender<Event>) -> Result<Child> {
     let mut sub = Command::new("pactl")
@@ -210,6 +249,11 @@ pub fn run(launch: Launch) -> Result<()> {
     }
     let socket = UnixDatagram::bind(&path)?;
     let (tx, rx) = mpsc::channel();
+    let progress = tx.clone();
+    let worker = update::start(move |report| {
+        let _ = progress.send(Event::Progress(report));
+    });
+    let mut updates = View::default();
     let ipc = tx.clone();
     thread::spawn(move || {
         let mut bytes = [0; 4096];
@@ -220,6 +264,10 @@ pub fn run(launch: Launch) -> Result<()> {
             let (action, token) = msg.split_once('\n').unwrap_or((msg, ""));
             let event = match action {
                 "quit" => Event::Quit,
+                "update" => match serde_json::from_str(token) {
+                    Ok(request) => Event::Update(request),
+                    Err(_) => continue,
+                },
                 "open" | "toggle" => Event::Open(PanelRequest {
                     token: (!token.is_empty() && !token.contains('\0')).then(|| token.to_owned()),
                     dismiss_on_blur: action == "toggle",
@@ -236,6 +284,7 @@ pub fn run(launch: Launch) -> Result<()> {
     if launch != Launch::Background {
         toggle(
             &mut panel,
+            &updates,
             PanelRequest {
                 token,
                 dismiss_on_blur: launch == Launch::Toggle,
@@ -249,6 +298,7 @@ pub fn run(launch: Launch) -> Result<()> {
         tx: tx.clone(),
         status: Status::default(),
         tone: PanelTone::detect(),
+        updates: updates.clone(),
     }
     .assume_sni_available(true)
     .spawn()
@@ -256,6 +306,9 @@ pub fn run(launch: Launch) -> Result<()> {
     .ok();
     // Autostart may precede Avahi or the audio server. Try once when
     // both become ready, and rearm after the audio server disconnects.
+    if env::var("AIRARCO_UPDATED").as_deref() == Ok(update::VERSION) {
+        notify(&format!("AirArco se actualizó a v{}.", update::VERSION));
+    }
     let mut discovery_pending = true;
     let mut sub = watch(tx.clone()).ok();
     let mut running = String::new();
@@ -328,7 +381,29 @@ pub fn run(launch: Launch) -> Result<()> {
             interval
         };
         match rx.recv_timeout(wait) {
-            Ok(Event::Open(request)) => toggle(&mut panel, request)?,
+            Ok(Event::Open(request)) => toggle(&mut panel, &updates, request)?,
+            Ok(Event::Update(request)) => {
+                let _ = worker.send(request);
+            }
+            Ok(Event::Progress(Report::Notify(message))) => notify(&message),
+            Ok(Event::Progress(Report::Changed(view))) => {
+                updates = view;
+                panel_status(&mut panel, &updates);
+                if let Some(handle) = &handle {
+                    handle.update(|t| t.updates = updates.clone());
+                }
+            }
+            Ok(Event::Progress(Report::Ready(stage))) => {
+                // Drain the panel's in-flight audio command before replacing the
+                // process. PipeWire/PulseAudio and speaker groups stay running.
+                close_children(&mut panel, &mut sub);
+                if let Err(err) = stage.restart() {
+                    eprintln!("AirArco update: {err:#}");
+                    notify("No se pudo reiniciar AirArco. La versión anterior sigue en ejecución.");
+                    let _ = worker.send(Request::Check);
+                    refresh = Instant::now();
+                }
+            }
             Ok(Event::Act(action)) => {
                 let action = match action {
                     Action::Route(ids, _) => Action::Route(ids, config::native_groups()),
@@ -346,14 +421,18 @@ pub fn run(launch: Launch) -> Result<()> {
             Err(_) => {}
         }
     }
-    if let Some(mut child) = panel {
+    close_children(&mut panel, &mut sub);
+    fs::remove_file(path)?;
+    Ok(())
+}
+
+fn close_children(panel: &mut Option<Child>, sub: &mut Option<Child>) {
+    if let Some(mut child) = panel.take() {
         drop(child.stdin.take());
         let _ = child.wait();
     }
-    if let Some(mut p) = sub {
+    if let Some(mut p) = sub.take() {
         let _ = p.kill();
         let _ = p.wait();
     }
-    fs::remove_file(path)?;
-    Ok(())
 }
