@@ -43,6 +43,16 @@ The archive targets x86-64 Linux with glibc. For other architectures, try a sour
 
 On other distributions or immutable desktops, install the runtime and audio requirements using native system tools, then use `./install.sh --no-deps`. You need Bash, coreutils, a recent `pactl` with JSON support, Avahi, and an audio server with RAOP modules. The desktop UI uses Vulkan, Fontconfig, FreeType, XCB, xkbcommon, xkbcommon-x11 and your display server's client libraries. GLib's gdbus and libnotify provide optional desktop integration.
 
+## Updates
+
+Starting with **v0.2.0**, AirArco checks GitHub for a newer stable release about 10 seconds after launch and every 24 hours while running. If a check fails, it retries in an hour. When a release is available, AirArco shows its version in the tray menu and sends a desktop notification once per version where supported.
+
+- Select **Actualizar a v…** in the tray menu or **Ajustes** to download, verify and restart AirArco. Installation always waits for your click.
+- In **Ajustes**, turn off **Búsqueda automática** to stop scheduled checks. You can still use **Buscar actualizaciones** or **Volver a buscar** at any time. The command `airarco --check-updates` only reports the available version.
+- If you're on v0.1.x, use the [installation command](#install) once to get the updater. Future updates require no installer, sudo or GitHub credentials.
+
+In-app installation is for the user-owned executable at `~/.local/bin/airarco` on x86-64 Linux with glibc. Other installations show availability and leave upgrades to your package manager or build process. AirArco checks the archive against the SHA-256 digest from GitHub and tests the executable's version before replacing it atomically. It keeps the previous binary at `~/.local/bin/.airarco-previous` and restores it if launching the new executable fails. Updating leaves the audio server, system packages and preferences in place.
+
 ## Open the controls
 
 - Start **AirArco** from your application launcher. Drag the title to move a standalone panel. Escape goes back or closes it. Closing the panel leaves the audio agent running.
@@ -90,4 +100,4 @@ See [Git Flow and releases](CONTRIBUTING.md) for branch conventions, packaging a
 
 ## Remove
 
-Separate managed groups, select a local output, disable **Abrir al iniciar sesión** and quit. Remove `~/.local/bin/airarco`. Under your XDG data directory (usually `~/.local/share`), remove `applications/airarco.desktop` and the AirArco launcher and tray icons under `icons/hicolor/`. Preferences and group state live under the XDG config and state directories in `airarco/`. Remove the PipeWire drop-in only if AirArco created it and you want to stop discovery next session.
+Separate managed groups, select a local output, disable **Abrir al iniciar sesión** and quit. Remove `~/.local/bin/airarco` and, if present, `~/.local/bin/.airarco-previous`. Under your XDG data directory (usually `~/.local/share`), remove `applications/airarco.desktop` and the AirArco launcher and tray icons under `icons/hicolor/`. Preferences and group state live under the XDG config and state directories in `airarco/`. Remove the PipeWire drop-in only if AirArco created it and you want to stop discovery next session.
