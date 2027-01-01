@@ -2,11 +2,29 @@
   <img src="assets/brand/readme.png" width="480" alt="AirArco">
 </p>
 
-# AirPlay audio for Linux
+# AirPlay for Linux and Windows
 
-Choose where your computer plays audio, control individual speakers, and send the same stream to multiple AirPlay audio receivers. AirArco is written in Rust using GPUI. It runs locally on Wayland and X11. The interface is in Spanish.
+Cast a video file, a direct media URL or a screen from your system tray. On Linux, AirArco also sends desktop audio to one or more AirPlay speakers. The app uses Rust and GPUI. Its interface is in Spanish.
+
+## Cast a video
+
+1. Connect the computer and receiver to the same network. Wake the TV and enable AirPlay.
+2. Click the AirArco tray icon. On Linux, click the display icon next to Settings. On Windows the popup opens directly to **Vídeo**. It discovers video receivers when opened and refreshes while visible.
+3. Select the display. Choose **Abrir archivo** for a local video, **Abrir enlace** for a direct HTTP or HTTPS media URL, or **Duplicar pantalla** for experimental screen sharing. For sharing, the browser opens a local page and asks you to choose a tab, window or screen. Available sound sources depend on the browser and OS.
+4. If prompted, enter the code shown on your TV in the local dialog. You can also use **Enlazar pantalla** to initiate pairing. The [tvpipe Rust library](https://docs.rs/tvpipe/0.4.1/tvpipe/) handles the protocol and saves pairings in its per-user AirArco configuration directory.
+5. Closing the popup keeps playback running. Reopen the video controls and click **Detener**, or choose **Detener vídeo** from the tray menu.
+
+Try an H.264 MP4 with AAC audio first. Direct video links must lead to playable media. Streaming-service pages, protected content and receivers that require FairPlay are unsupported. Audio-only speakers stay in the Linux audio controls. A display advertising AirPlay may still reject a connection. If the display is asleep or unreachable, wake it, confirm both devices can communicate on the local network and refresh.
+
+## Windows x86-64
+
+Download [airarco-windows-x86_64.zip](https://github.com/gatonaranja-labs/airarco/releases/latest/download/airarco-windows-x86_64.zip), extract the entire folder and run `airarco.exe`. Use a Windows desktop with Direct3D, Windows PowerShell and a modern browser. For URLs and format conversion, [install FFmpeg](https://ffmpeg.org/download.html) 6 or later with FFprobe on PATH and restart AirArco. The portable Windows build supports video and its accompanying sound. System-wide audio routing, Sonos grouping and the in-app updater remain Linux features. To update Windows, quit AirArco and replace the extracted folder with the next release.
+
+For a Windows source build use stable Rust with the x64 MSVC toolchain, Visual Studio C++ Build Tools and a Windows SDK containing `fxc.exe`. Run `cargo build --release --locked`.
 
 ## Install
+
+### Linux
 
 On x86-64 Linux with glibc, run this command in a terminal as your regular desktop user.
 
@@ -43,7 +61,9 @@ The archive targets x86-64 Linux with glibc. For other architectures, try a sour
 
 On other distributions or immutable desktops, install the runtime and audio requirements using native system tools, then use `./install.sh --no-deps`. You need Bash, coreutils, a recent `pactl` with JSON support, Avahi, and an audio server with RAOP modules. The desktop UI uses Vulkan, Fontconfig, FreeType, XCB, xkbcommon, xkbcommon-x11 and your display server's client libraries. GLib's gdbus and libnotify provide optional desktop integration.
 
-## Updates
+For video, keep KDialog or Zenity, xdg-utils, avahi-browse, and FFmpeg with FFprobe available. FFmpeg 6 or newer with H.264 encoding is recommended for URLs and conversion. Upgrading an existing installation from the tray leaves system packages untouched, so add missing video tools with your package manager. The installer includes these dependencies for new Linux installations.
+
+## Linux updates
 
 Starting with **v0.2.0**, AirArco checks GitHub for a newer stable release about 10 seconds after launch and every 24 hours while running. If a check fails, it retries in an hour. When a release is available, AirArco shows its version in the tray menu and sends a desktop notification once per version where supported.
 
@@ -53,7 +73,7 @@ Starting with **v0.2.0**, AirArco checks GitHub for a newer stable release about
 
 In-app installation is for the user-owned executable at `~/.local/bin/airarco` on x86-64 Linux with glibc. Other installations show availability and leave upgrades to your package manager or build process. AirArco checks the archive against the SHA-256 digest from GitHub and tests the executable's version before replacing it atomically. It keeps the previous binary at `~/.local/bin/.airarco-previous` and restores it if launching the new executable fails. Updating leaves the audio server, system packages and preferences in place.
 
-## Open the controls
+## Linux audio controls
 
 - Start **AirArco** from your application launcher. Drag the title to move a standalone panel. Escape goes back or closes it. Closing the panel leaves the audio agent running.
 - Click the tray icon to toggle the popup. The popup closes when it loses focus. Hosts that present a menu on left click offer **Abrir AirArco**. Select **Salir de AirArco** in settings or the tray menu to stop the agent.
@@ -64,7 +84,7 @@ The tray uses the unboxed AirArco symbol in seven sizes. Set `AIRARCO_PANEL=ligh
 
 AirArco uses StatusNotifierItem over D-Bus when available. X11 requests placement at the tray click when the host supplies coordinates. On Wayland only compositors exposing compatible placement protocols, such as Plasma, can anchor this panel directly to the icon. Other compositors choose the position. You can move the panel by dragging its title where the window manager permits. The dark glass surface stays readable when desktop blur is unavailable.
 
-## Audio and discovery
+## Linux audio and discovery
 
 Use one of these audio setups with Avahi running and the receivers on the same network.
 
@@ -77,9 +97,20 @@ AirArco detects the running server. It tries to load RAOP discovery when the ser
 
 **Multiple receivers** — AirArco creates a temporary combined output. Synchronization depends on the audio server, receivers and network. When all selected destinations can be identified as locally controllable Sonos rooms, **Usar grupos Sonos** can use native grouping instead. This needs network metadata that is typically available with PipeWire. The agent checks the group when streaming starts. Grouping can interrupt TV audio. **Separar grupo Sonos** removes rooms that AirArco added if they still have the same coordinator. It cannot restore external sources or music queues.
 
-**Scope** — AirArco controls audio receivers that the selected RAOP backend can open. AirPlay 2-only devices, password or PIN pairing, protected media, video and screen mirroring are outside this scope.
+**Scope** — AirArco controls audio receivers that the selected RAOP backend can open. The RAOP audio path has separate compatibility limits. Pairing a display for video does not enable audio pairing for an unsupported speaker.
 
 ## Commands and tests
+
+On Linux, run `airarco video-list` to list video receivers. Use the exact display name, quoted if it contains spaces.
+
+```sh
+airarco cast "Living Room" ./movie.mp4
+airarco cast "Living Room" "https://example.org/video.mp4"
+airarco pair "Living Room"
+airarco mirror "Living Room"
+```
+
+Use the popup for private URLs to keep them out of shell history. The following commands cover the Linux audio agent and development tests.
 
 `airarco status` prints JSON with device IDs and setup information. Other commands include `setup`, `route ID...`, `mix ID...` (force a combined output), `volume ID 0-100`, `mute ID true|false`, `release`, `--tray`, `--toggle`, `--quit` and `--panel` (standalone view).
 
@@ -90,14 +121,15 @@ cargo clippy --locked --all-targets --no-deps -- -D warnings
 ./tests/virtual.sh
 AIRARCO_SERVER=pulse ./tests/virtual.sh
 ./tests/desktop.sh
+./tests/video.sh
 ```
 
-The audio tests use private audio servers, a silent stream and simulated speakers. They need jq, D-Bus, pactl, pacat and either PipeWire with WirePlumber or PulseAudio. The desktop tests use Xvfb, Openbox, xprop, xmessage, a recent Weston with headless fake seat support, weston-simple-shm, procps and software Vulkan (Mesa Lavapipe). Set `AIRARCO_BIN` to an absolute executable path to test a packaged build.
+The video tests use a generated silent clip, a loopback HTTP server and a local capture consent page. They require FFmpeg with libx264, Python 3 and Cargo. The audio tests use private audio servers, a silent stream and simulated speakers. They need jq, D-Bus, pactl, pacat and either PipeWire with WirePlumber or PulseAudio. The desktop tests use Xvfb, Openbox, xprop, xmessage, a recent Weston with headless fake seat support, weston-simple-shm, procps and software Vulkan (Mesa Lavapipe). Set `AIRARCO_BIN` to an absolute executable path to test a packaged build.
 
 The `compat/xattr` adapter lets GPUI's archive dependency call xattr 1.x on Linux.
 
 See [Git Flow and releases](CONTRIBUTING.md) for branch conventions, packaging and GitHub Actions.
 
-## Remove
+## Remove on Linux
 
 Separate managed groups, select a local output, disable **Abrir al iniciar sesión** and quit. Remove `~/.local/bin/airarco` and, if present, `~/.local/bin/.airarco-previous`. Under your XDG data directory (usually `~/.local/share`), remove `applications/airarco.desktop` and the AirArco launcher and tray icons under `icons/hicolor/`. Preferences and group state live under the XDG config and state directories in `airarco/`. Remove the PipeWire drop-in only if AirArco created it and you want to stop discovery next session.

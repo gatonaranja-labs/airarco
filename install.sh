@@ -126,7 +126,7 @@ install_airarco() {
       *" arch "*|*" archlinux "*|*" manjaro "*|*" cachyos "*)
         manager=(pacman -S --needed)
         if (( yes )); then manager+=(--noconfirm); fi
-        runtime=(coreutils dbus glib2 avahi libpulse libnotify fontconfig freetype2 libx11 libxcb libxkbcommon libxkbcommon-x11 wayland vulkan-icd-loader)
+        runtime=(coreutils dbus glib2 avahi libpulse ffmpeg xdg-utils libnotify fontconfig freetype2 libx11 libxcb libxkbcommon libxkbcommon-x11 wayland vulkan-icd-loader)
         renderer=vulkan-swrast
         pw=(pipewire pipewire-pulse pipewire-zeroconf wireplumber)
         pa=(pulseaudio pulseaudio-zeroconf pulseaudio-rtp)
@@ -135,7 +135,7 @@ install_airarco() {
       *" debian "*|*" ubuntu "*|*" linuxmint "*)
         manager=(apt-get install --no-remove)
         if (( yes )); then manager+=(-y); fi
-        runtime=(coreutils dbus libglib2.0-bin avahi-daemon pulseaudio-utils libnotify-bin fontconfig libfreetype6 libx11-6 libxcb1 libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 libwayland-cursor0 libvulkan1)
+        runtime=(coreutils dbus libglib2.0-bin avahi-daemon avahi-utils ffmpeg xdg-utils pulseaudio-utils libnotify-bin fontconfig libfreetype6 libx11-6 libxcb1 libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 libwayland-cursor0 libvulkan1)
         renderer=mesa-vulkan-drivers
         pw=(pipewire pipewire-bin pipewire-pulse libpipewire-0.3-modules wireplumber)
         pa=(pulseaudio pulseaudio-module-raop pulseaudio-module-zeroconf)
@@ -144,7 +144,7 @@ install_airarco() {
       *" fedora "*|*" nobara "*)
         manager=(dnf install)
         if (( yes )); then manager+=(-y); fi
-        runtime=(coreutils dbus glib2 avahi pulseaudio-utils libnotify fontconfig freetype libX11 libxcb libxkbcommon libxkbcommon-x11 wayland-libs vulkan-loader)
+        runtime=(coreutils dbus glib2 avahi avahi-tools ffmpeg-free xdg-utils pulseaudio-utils libnotify fontconfig freetype libX11 libxcb libxkbcommon libxkbcommon-x11 wayland-libs vulkan-loader)
         renderer=mesa-vulkan-drivers
         pw=(pipewire pipewire-libs pipewire-utils pipewire-pulseaudio wireplumber)
         pa=(pulseaudio pulseaudio-module-zeroconf)
@@ -152,6 +152,8 @@ install_airarco() {
         ;;
       *) die 'Unsupported package manager. See README.md and use --no-deps.' ;;
     esac
+    # Use the desktop's existing picker before adding another toolkit.
+    if ! have kdialog && ! have zenity; then runtime+=(zenity); fi
     packages=("${runtime[@]}")
     # Keep an existing Vulkan driver. Supply Mesa software rendering on bare systems.
     if ! compgen -G '/usr/share/vulkan/icd.d/*.json' >/dev/null && ! compgen -G '/etc/vulkan/icd.d/*.json' >/dev/null; then

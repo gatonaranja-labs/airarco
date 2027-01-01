@@ -1,9 +1,11 @@
 name: Windows sender
 on:
   workflow_call:
-  push:
-    branches: ['feature/video-senders']
-    paths: ['src/windows.rs', 'src/video/dialogs.ps1', '.github/workflows/windows.yml']
+    inputs:
+      ref:
+        type: string
+        required: true
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -16,6 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
       - name: Select Rust and the Windows SDK shader compiler
         shell: pwsh

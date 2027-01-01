@@ -20,5 +20,10 @@ with http.server.ThreadingHTTPServer(('127.0.0.1',0),http.server.SimpleHTTPReque
 PY
 server=$!
 for _ in {1..40}; do if [[ -s $root/port ]]; then break; fi; sleep .1; done
-export AIRARCO_VIDEO_URL="http://127.0.0.1:$(cat "$root/port")/clip.mp4"
-cargo test --locked "$@" video::tests:: -- --ignored --test-threads=1
+export AIRARCO_VIDEO_URL
+AIRARCO_VIDEO_URL="http://127.0.0.1:$(cat "$root/port")/clip.mp4"
+if [[ -n ${AIRARCO_TEST_BIN:-} ]]; then
+  "$AIRARCO_TEST_BIN" video::tests:: --ignored --test-threads=1
+else
+  cargo test --locked "$@" video::tests:: -- --ignored --test-threads=1
+fi
