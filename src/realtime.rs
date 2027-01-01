@@ -10,6 +10,8 @@ use std::{
 };
 
 pub const FORMAT: StreamFormat = StreamFormat::ALAC_44100_16_STEREO;
+pub const VIDEO_LEAD_MS: u32 = 250;
+pub const VIDEO_LEAD_FRAMES: u32 = FORMAT.sample_rate * VIDEO_LEAD_MS / 1000;
 pub const SAMPLES: usize = FORMAT.frames_per_packet as usize * 2;
 
 pub fn open(
@@ -38,8 +40,8 @@ pub fn open(
         let mut fields = cfg.stream.stream_dictionary();
         fields.insert("usingScreen".into(), true.into());
         fields.insert("isMedia".into(), false.into());
-        fields.insert("latencyMin".into(), 0i64.into());
-        fields.insert("latencyMax".into(), 11025i64.into());
+        fields.insert("latencyMin".into(), i64::from(VIDEO_LEAD_FRAMES).into());
+        fields.insert("latencyMax".into(), i64::from(VIDEO_LEAD_FRAMES).into());
         let mut body = plist::Dictionary::new();
         body.insert(
             "streams".into(),

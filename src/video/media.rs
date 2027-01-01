@@ -16,7 +16,7 @@ use std::{
 };
 use symphonia::core::{
     codecs::{
-        audio::AudioDecoder,
+        audio::{AudioDecoder, well_known::CODEC_ID_AAC},
         video::well_known::{CODEC_ID_H264, extra_data::VIDEO_EXTRA_DATA_ID_AVC_DECODER_CONFIG},
     },
     formats::{FormatReader, TrackType, probe::Hint},
@@ -131,6 +131,8 @@ struct Soundtrack {
     time: TimeBase,
     decoder: Box<dyn AudioDecoder>,
     resampler: Stereo,
+    skip: usize,
+    offset: f64,
 }
 
 // Preserve fractional phase between decode packets. Downmix mono by
@@ -211,9 +213,33 @@ impl Movie {
             let decoder = symphonia::default::get_codecs()
                 .make_audio_decoder(params, &Default::default())
                 .context("Usa una pista de audio AAC, ALAC o MP3.")?;
+            // Symphonia 0.6 reports unedited MP4 track lengths. Account for
+            // a single AAC priming frame only when the container corroborates
+            // its full length. Preserve intentional differences in duration.
+            let track_time = track.time_base.context("Falta el reloj de audio.")?;
+            let rate = f64::from(params.sample_rate.unwrap_or(0));
+            let info = format.media_info();
+            let duration = info
+                .time_base
+                .zip(info.duration)
+                .and_then(|(b, d)| b.calc_duration(d));
+            let audio_duration = track.duration.and_then(|d| track_time.calc_duration(d));
+            let priming = params.codec == CODEC_ID_AAC
+                && rate > 0.
+                && track.delay.is_none()
+                && audio_duration.zip(duration).is_some_and(|(a, m)| {
+                    let expected = m.as_secs_f64() * rate + 1024.;
+                    let actual = a.as_secs_f64() * rate;
+                    // Some muxers round the last AAC packet up to 1024 frames.
+                    (actual - expected).abs() < 1.
+                        || (actual - (expected / 1024.).ceil() * 1024.).abs() < 1.
+                });
+            let skip = if priming { 1024 } else { 0 };
             Some(Soundtrack {
+                skip,
+                offset: if priming { 1024. / rate } else { 0. },
                 id: track.id,
-                time: track.time_base.context("Falta el reloj de audio.")?,
+                time: track_time,
                 decoder,
                 resampler: Stereo::default(),
             })
@@ -231,6 +257,7 @@ impl Movie {
 
     pub fn next(&mut self) -> Result<Option<(Duration, Frame)>> {
         while let Some(p) = self.format.next_packet()? {
+            let mut correction = 0.;
             let (base, frame) = if p.track_id == self.video {
                 ensure!(
                     p.data.len() <= MAX_FRAME_BYTES as usize,
@@ -252,8 +279,16 @@ impl Movie {
                 let buf = audio.decoder.decode(&p)?;
                 let mut samples = vec![0i16; buf.samples_interleaved()];
                 buf.copy_to_slice_interleaved(&mut samples);
+                let channels = buf.spec().channels().count();
+                ensure!(channels > 0);
+                let skip = audio.skip.min(samples.len() / channels);
+                audio.skip -= skip;
+                if skip * channels == samples.len() {
+                    continue;
+                }
+                correction = audio.offset - skip as f64 / f64::from(buf.spec().rate());
                 let pcm = audio.resampler.convert(
-                    &samples,
+                    &samples[skip * channels..],
                     buf.spec().rate(),
                     buf.spec().channels().count(),
                 )?;
@@ -261,10 +296,11 @@ impl Movie {
             } else {
                 continue;
             };
-            let seconds = base
+            let seconds = (base
                 .calc_time(p.pts)
                 .context("Marca de tiempo no válida.")?
                 .as_secs_f64()
+                - correction)
                 .max(0.);
             ensure!(seconds < 7. * 86400., "Duración no válida.");
             return Ok(Some((Duration::from_secs_f64(seconds), frame)));
@@ -281,6 +317,7 @@ impl Movie {
         let mut mirror = Mirror::open(channel, peer, self.sound.is_some())?;
         let mut start = None;
         let mut frames = 0;
+        let mut last_second = None;
         while !ctl.cancelled() {
             let Some((time, frame)) = self.next()? else {
                 break;
@@ -306,20 +343,25 @@ impl Movie {
             mirror.tick()?;
             match frame {
                 Frame::Video(data) => {
-                    mirror.picture(
-                        &data,
-                        origin.wrapping_add(elapsed + Duration::from_millis(250)),
-                    )?;
-                    if frames == 0 {
-                        ctl.progress("Transmitiendo vídeo");
+                    mirror.picture(&data, origin.wrapping_add(elapsed))?;
+                    let sec = elapsed.as_secs();
+                    if last_second.is_none_or(|t| sec > t) {
+                        let tracks = if self.sound.is_some() {
+                            "Vídeo y audio"
+                        } else {
+                            "Solo vídeo"
+                        };
+                        ctl.progress(&format!("{tracks} · {}:{:02}", sec / 60, sec % 60));
+                        last_second = Some(sec);
                     }
                     frames += 1;
                 }
-                Frame::Audio(pcm) => mirror.audio(&pcm)?,
+                Frame::Audio(pcm) => mirror.audio(&pcm, origin.wrapping_add(elapsed))?,
             }
         }
         if !ctl.cancelled() {
             ensure!(frames > 0, "El archivo no contiene fotogramas.");
+            mirror.finish_audio()?;
             for _ in 0..7 {
                 if ctl.cancelled() {
                     break;

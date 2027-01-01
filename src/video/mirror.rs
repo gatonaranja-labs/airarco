@@ -1,5 +1,5 @@
 //! H.264 and stereo ALAC on one authorized AirPlay control connection.
-use crate::realtime::{self, SAMPLES};
+use crate::realtime::{self, FORMAT, SAMPLES, VIDEO_LEAD_FRAMES, VIDEO_LEAD_MS};
 use anyhow::{Context, Result, bail, ensure};
 use cidermill_airplay::{
     ControlChannel, NtpTimestamp, OsRng,
@@ -20,6 +20,8 @@ struct Sound {
     control: UdpSocket,
     data: UdpSocket,
     partial: Vec<i32>,
+    anchor: Option<NtpTimestamp>,
+    sent: u64,
 }
 impl Sound {
     fn open(channel: &mut ControlChannel, mut peer: SocketAddr, clock: Instant) -> Result<Self> {
@@ -35,17 +37,23 @@ impl Sound {
             clock,
             None,
         )?;
-        let packets =
-            RealtimeSender::from_state(&state, peer.ip(), clock.elapsed())?.with_latency_frames(0);
+        let packets = RealtimeSender::from_state(&state, peer.ip(), clock.elapsed())?
+            // Flag 4 uses exactly the negotiated delay. Flag 7 would add
+            // another 11,025 samples on some receivers.
+            .with_sync_flags(4)
+            .with_latency_frames(VIDEO_LEAD_FRAMES);
         Ok(Self {
             state,
             packets,
             control,
             data,
             partial: Vec::with_capacity(SAMPLES),
+            anchor: None,
+            sent: 0,
         })
     }
-    fn send(&mut self, pcm: &[i16], elapsed: Duration) -> Result<()> {
+    fn send(&mut self, pcm: &[i16], elapsed: Duration, captured: NtpTimestamp) -> Result<()> {
+        let origin = *self.anchor.get_or_insert(captured);
         let mut request = [0u8; 128];
         for _ in 0..4 {
             let Ok((n, source)) = self.control.recv_from(&mut request) else {
@@ -56,10 +64,15 @@ impl Sound {
         for sample in pcm {
             self.partial.push(i32::from(*sample));
             if self.partial.len() == SAMPLES {
-                while let Some(out) = self.packets.poll_transmit(elapsed, NtpTimestamp::now()) {
+                // The sync packet pairs an RTP sample with its media time.
+                // Neither mux order nor socket scheduling can shift that pair.
+                let capture =
+                    origin.wrapping_add_secs_f64(self.sent as f64 / f64::from(FORMAT.sample_rate));
+                while let Some(out) = self.packets.poll_transmit(elapsed, capture) {
                     let _ = self.control.send_to(out.data, out.to);
                 }
                 self.data.send(self.packets.packet(&self.partial)?)?;
+                self.sent += u64::from(FORMAT.frames_per_packet);
                 self.partial.clear();
             }
         }
@@ -84,7 +97,7 @@ fn video_endpoint(channel: &mut ControlChannel, id: u64) -> Result<u16> {
     let fields = item
         .as_dictionary_mut()
         .context("Descriptor de vídeo no válido.")?;
-    fields.insert("latencyMs".into(), 250i64.into());
+    fields.insert("latencyMs".into(), i64::from(VIDEO_LEAD_MS).into());
     fields.insert(
         "timestampInfo".into(),
         Value::Array(
@@ -279,14 +292,32 @@ impl Mirror {
         Ok(())
     }
     pub fn picture(&mut self, annex_b: &[u8], timestamp: NtpTimestamp) -> Result<()> {
-        self.writer.send(&mut self.data, annex_b, timestamp)?;
+        self.writer.send(
+            &mut self.data,
+            annex_b,
+            timestamp.wrapping_add(Duration::from_millis(u64::from(VIDEO_LEAD_MS))),
+        )?;
         self.last_frame = Instant::now();
         Ok(())
     }
-    pub fn audio(&mut self, pcm: &[i16]) -> Result<()> {
+    pub fn finish_audio(&mut self) -> Result<()> {
+        if let Some(sound) = &mut self.sound
+            && !sound.partial.is_empty()
+        {
+            let zeros = [0i16; SAMPLES];
+            sound.send(
+                &zeros[..SAMPLES - sound.partial.len()],
+                self.clock.elapsed(),
+                NtpTimestamp::now(),
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn audio(&mut self, pcm: &[i16], captured: NtpTimestamp) -> Result<()> {
         ensure!(pcm.len().is_multiple_of(2));
         if let Some(sound) = &mut self.sound {
-            sound.send(pcm, self.clock.elapsed())?;
+            sound.send(pcm, self.clock.elapsed(), captured)?;
         }
         Ok(())
     }

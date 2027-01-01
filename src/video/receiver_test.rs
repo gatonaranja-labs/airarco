@@ -3,7 +3,7 @@
 use super::*;
 use anyhow::bail;
 use cidermill_airplay::{
-    OsRng,
+    NtpTimestamp, OsRng,
     receiver::{
         PortKind, RealtimeReceiver, ReceiverConfig, ReceiverConnection, ReceiverEvent,
         ReceiverIdentity,
@@ -37,12 +37,13 @@ fn accept(listener: &TcpListener) -> Result<TcpStream> {
     }
 }
 
-fn receive_movie(mut socket: TcpStream, key: [u8; 32]) -> Result<()> {
+fn receive_movie(mut socket: TcpStream, key: [u8; 32]) -> Result<Vec<NtpTimestamp>> {
     use chacha20poly1305::{ChaCha20Poly1305, KeyInit, aead::AeadInOut};
     use cidermill_airplay::mirror::{
         AvcConfig, HEADER_LEN, MAX_FRAME_BYTES, PacketHeader, PayloadKind, avc,
     };
     let cipher = ChaCha20Poly1305::new(&key.into());
+    let mut frame_times = Vec::new();
     let mut frames = 0u64;
     let mut keyframe = false;
     let mut config = false;
@@ -77,6 +78,9 @@ fn receive_movie(mut socket: TcpStream, key: [u8; 32]) -> Result<()> {
                 let nals = avc::split_avcc(&payload)?;
                 let idr = nals.iter().any(|n| avc::nal_type(n) == Some(avc::NAL_IDR));
                 ensure!(idr == header.is_idr());
+                frame_times.push(cidermill_airplay::mirror::packet::ntp_from_header(
+                    header.timestamp,
+                ));
                 keyframe |= idr;
                 frames += 1;
             }
@@ -88,8 +92,70 @@ fn receive_movie(mut socket: TcpStream, key: [u8; 32]) -> Result<()> {
         frames == 48 && keyframe,
         "received {frames} frames, IDR={keyframe}"
     );
-    Ok(())
+    frame_times.sort_by_key(|t| t.to_bits());
+    Ok(frame_times)
 }
+
+/// Decode the receiver's actual UDP content. A successful socket write
+/// alone cannot tell us whether a tone is intact or correctly timed.
+fn receive_sound(
+    mut sound: RealtimeReceiver,
+    data: UdpSocket,
+    control: UdpSocket,
+) -> Result<Vec<NtpTimestamp>> {
+    use cidermill_airplay::audio::rtp::SyncPacket;
+    let mut buf = [0; 4096];
+    control.set_read_timeout(Some(TIMEOUT))?;
+    data.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let n = control.recv(&mut buf)?;
+    let sync = SyncPacket::parse(&buf[..n])?;
+    ensure!(sync.first && sync.flags == 4);
+    ensure!(sync.now.frames_since(sync.now_without_latency) == 11_025);
+    let mut mono = Vec::new();
+    while mono.len() < 82_000 {
+        let n = data.recv(&mut buf)?;
+        sound.on_data(&buf[..n])?;
+        let pcm = sound.next_pcm()?.context("no audio received")?;
+        ensure!((pcm.sample_rate, pcm.channels) == (44100, 2) && !pcm.concealed);
+        ensure!(
+            pcm.timestamp == sync.now.wrapping_add(mono.len() as u32),
+            "discontinuous RTP"
+        );
+        mono.extend(pcm.samples.as_chunks::<2>().0.iter().map(|pair| pair[0]));
+    }
+    let n = control.recv(&mut buf)?;
+    let later = SyncPacket::parse(&buf[..n])?;
+    let advance = later.now.frames_since(sync.now);
+    let drift = later.ntp.secs_f64_since(sync.ntp) - f64::from(advance) / 44100.;
+    ensure!(drift.abs() < 0.00003, "clock drift {drift}");
+    let mut pulses = Vec::new();
+    for i in 0..2 {
+        let segment = &mono[i * 44100..(i * 44100 + 35_000)];
+        let loud = |s: &i16| s.unsigned_abs() > 80;
+        let left = segment.iter().position(loud).context("missing tone")?;
+        let right = segment.iter().rposition(loud).unwrap();
+        let n = segment[left..=right]
+            .windows(2)
+            .filter(|w| w[0] <= 0 && w[1] > 0)
+            .count();
+        let hz = n as f64 * 44100. / (right - left) as f64;
+        ensure!(
+            (635.0..685.0).contains(&hz),
+            "distorted tone, frequency {hz}"
+        );
+        ensure!(
+            segment.iter().all(|s| s.unsigned_abs() < 1000),
+            "unexpected peak"
+        );
+        let center = (left + right) / 2 + i * 44100;
+        let time = sync
+            .ntp
+            .wrapping_add_secs_f64((11025 + center) as f64 / 44100.);
+        pulses.push(time);
+    }
+    Ok(pulses)
+}
+
 fn receiver(listener: TcpListener, stop: Arc<AtomicBool>, expected: Vec<u8>) -> Result<()> {
     let addr = listener.local_addr()?;
     let identity = ReceiverIdentity::generate("AirArco loopback", &mut OsRng);
@@ -158,19 +224,34 @@ fn receiver(listener: TcpListener, stop: Arc<AtomicBool>, expected: Vec<u8>) -> 
                     }
                     ReceiverEvent::AudioStream(stream) => {
                         ensure!(!stream.unencrypted);
-                        sound = Some(RealtimeReceiver::new(stream.shared_key, stream.format)?);
+                        let receiver = RealtimeReceiver::new(stream.shared_key, stream.format)?;
+                        let data = data.try_clone()?;
+                        let control = audio.try_clone()?;
+                        sound = Some(thread::spawn(move || {
+                            receive_sound(receiver, data, control)
+                        }));
                     }
                     ReceiverEvent::Teardown {
                         whole_session: true,
                     } => {
                         ensure!(event_socket.is_some());
                         if let Some(thread) = frames.take() {
-                            thread.join().unwrap()?;
-                            let mut sound = sound.context("audio stream missing")?;
-                            let n = data.recv(&mut buf)?;
-                            sound.on_data(&buf[..n])?;
-                            let pcm = sound.next_pcm()?.context("no audio received")?;
-                            ensure!((pcm.sample_rate, pcm.channels) == (44100, 2));
+                            let video = thread.join().unwrap()?;
+                            let pulses = sound
+                                .take()
+                                .context("audio stream missing")?
+                                .join()
+                                .unwrap()?;
+                            for (index, pulse) in pulses.iter().enumerate() {
+                                // The middle of each 100 ms tone is 50 ms after the corresponding frame.
+                                let difference =
+                                    pulse.secs_f64_since(video[12 + index * 24]) - 0.05;
+                                eprintln!("pulse {index} AV difference {difference:.5} s");
+                                ensure!(
+                                    difference.abs() < 0.005,
+                                    "audio/video mismatch {difference} s"
+                                );
+                            }
                             ensure!(fetched && stopped);
                             return Ok(());
                         }

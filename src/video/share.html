@@ -9,22 +9,33 @@ body{margin:0;display:grid;place-items:center;min-height:100vh}
 main{width:min(340px,74vw);border:1px solid #ffffff2e;border-radius:28px;background:linear-gradient(135deg,#ffffff12,#ffffff07);padding:30px}
 strong{color:#b1f5d5;font-size:1.2rem}h1{font-size:1.45rem;margin:24px 0 8px}
 p{line-height:1.5;color:#c9cdd2;min-height:3em}button{background:#b1f5d5;color:#071d38;border:0;font:600 15px system-ui;border-radius:30px;padding:13px;width:100%;cursor:pointer}button:disabled{opacity:.55}
+label:not([hidden]){display:flex;gap:10px;align-items:center;cursor:pointer;margin:0 0 22px}
+input{width:20px;height:20px;accent-color:#b1f5d5;margin:0}
+button:focus-visible,input:focus-visible{outline:2px solid white;outline-offset:4px}
 </style>
 <main>
 <strong>AirArco</strong>
 <h1>Compartir pantalla</h1>
-<p id="status" role="status">Elige una pestaña, ventana o pantalla. El audio solo se comparte si lo autorizas.</p>
+<p id="status" role="status">Para enviar sonido, elige una pestaña y activa el audio en el selector del navegador.</p>
+<label><input id="sound" type="checkbox" checked> Compartir audio</label>
 <button id="action">Elegir pantalla</button>
 </main>
 <script>
 const button = document.querySelector('#action');
 const statusLine = document.querySelector('#status');
+const includeAudio = document.querySelector('#sound');
+includeAudio.onchange = () => {
+  statusLine.textContent = includeAudio.checked
+    ? 'Para enviar sonido, elige una pestaña y activa el audio en el selector del navegador.'
+    : 'Elige una pestaña, ventana o pantalla para transmitir sin sonido.';
+};
 let stream, socket, encoder, audio, video, ended = false;
 function finish(text) {
   if (ended) return;
   ended = true;
   statusLine.textContent = text;
   button.hidden = true;
+  includeAudio.parentElement.hidden = true;
   stream?.getTracks().forEach(t => t.stop());
   if (encoder && encoder.state !== 'closed') encoder.close();
   audio?.close();
@@ -43,21 +54,40 @@ socket.onopen = () => { button.disabled = false; };
 async function start() {
   if (stream) return stop();
   button.disabled = true;
+  const sound = includeAudio.checked;
+  includeAudio.disabled = true;
+  function retry(message) {
+    stream?.getTracks().forEach(t => t.stop());
+    stream = undefined;
+    statusLine.textContent = message;
+    includeAudio.disabled = button.disabled = false;
+    button.textContent = 'Volver a elegir';
+  }
   if (!window.VideoEncoder || !navigator.mediaDevices?.getDisplayMedia) return fail();
+  if (sound && (!window.AudioContext || !window.AudioWorkletNode)) {
+    return retry('Este navegador no permite capturar audio. Usa otro navegador o desmarca «Compartir audio».');
+  }
   try {
-    stream = await navigator.mediaDevices.getDisplayMedia({video:{frameRate:{max:30},width:{max:1280},height:{max:720}},audio:true});
+    stream = await navigator.mediaDevices.getDisplayMedia({video:{frameRate:{max:30},width:{max:1280},height:{max:720}},audio:sound});
   } catch {
-    statusLine.textContent = 'No se compartió la pantalla. Puedes volver a intentarlo.';
-    button.disabled = false;
+    if (!ended) retry('No se compartió la pantalla. Puedes volver a intentarlo.');
     return;
   }
   if (ended) {
     stream.getTracks().forEach(t => t.stop());
     return;
   }
+  const audioTrack = stream.getAudioTracks()[0];
+  if (sound && audioTrack?.readyState !== 'live') {
+    return retry('Falta el audio. Elige una pestaña con audio activado o desmarca «Compartir audio» para enviar solo vídeo.');
+  }
+  includeAudio.parentElement.hidden = true;
   stream.getVideoTracks()[0].onended = stop;
-  const sound = stream.getAudioTracks().length > 0;
-  if (sound) audio = new AudioContext({sampleRate:44100});
+  if (sound) {
+    audioTrack.onended = () => finish('Se interrumpió el audio. Vuelve a compartir desde AirArco.');
+    audio = new AudioContext({sampleRate:44100});
+    await audio.resume();
+  }
   video = document.createElement('video');
   video.srcObject = stream;
   video.muted = true;
@@ -80,9 +110,10 @@ async function start() {
   async function broadcast() {
     encoder = new VideoEncoder({error:fail,output:chunk=>{
       if (socket.readyState !== 1) return;
-      const packet = new Uint8Array(1 + chunk.byteLength);
+      const packet = new Uint8Array(9 + chunk.byteLength);
       packet[0] = 1;
-      chunk.copyTo(packet.subarray(1));
+      new DataView(packet.buffer).setBigUint64(1,BigInt(chunk.timestamp),true);
+      chunk.copyTo(packet.subarray(9));
       socket.send(packet);
     }});
     encoder.configure(options);
@@ -91,12 +122,13 @@ async function start() {
         process(inputs) {
           const [left,right=left] = inputs[0];
           if (left) {
-            const data = new DataView(new ArrayBuffer(1+left.length*4));
+            const data = new DataView(new ArrayBuffer(9+left.length*4));
             data.setUint8(0,2);
+            data.setBigUint64(1,BigInt(Math.round(currentTime*1e6)),true);
             const pcm = x => Math.round(Math.max(-1,Math.min(1,x))*32767);
             for (let i=0;i<left.length;i++) {
-              data.setInt16(1+i*4,pcm(left[i]),true);
-              data.setInt16(3+i*4,pcm(right[i]),true);
+              data.setInt16(9+i*4,pcm(left[i]),true);
+              data.setInt16(11+i*4,pcm(right[i]),true);
             }
             this.port.postMessage(data.buffer,[data.buffer]);
           }
@@ -107,17 +139,35 @@ async function start() {
       await audio.audioWorklet.addModule(url);
       URL.revokeObjectURL(url);
       const node = new AudioWorkletNode(audio,'samples');
-      node.port.onmessage = e => {if (socket.readyState===1 && socket.bufferedAmount<2000000) socket.send(e.data);};
+      node.port.onmessage = e => {
+        if (ended || socket.readyState !== 1) return;
+        if (socket.bufferedAmount >= 2000000) {
+          return finish('La conexión es demasiado lenta para mantener el audio sincronizado. Vuelve a compartir desde AirArco.');
+        }
+        socket.send(e.data);
+      };
       audio.createMediaStreamSource(stream).connect(node).connect(audio.destination);
-      await audio.resume();
     }
-    statusLine.textContent = 'Compartiendo pantalla. Mantén abierta esta pestaña.';
+    function updateStatus() {
+      if (ended) return;
+      if (sound && audioTrack.muted) {
+        statusLine.textContent = 'El navegador ha pausado el audio. Revisa la pestaña que compartes.';
+        return;
+      }
+      statusLine.textContent = sound
+        ? 'Compartiendo pantalla y audio. Mantén abierta esta pestaña.'
+        : 'Compartiendo solo vídeo. Mantén abierta esta pestaña.';
+    }
+    if (sound) audioTrack.onmute = audioTrack.onunmute = updateStatus;
+    updateStatus();
     let lastKey = -2000;
     function capture(now, source) {
       if (ended) return;
       if (encoder.encodeQueueSize < 3 && socket.bufferedAmount<1000000) {
         context.drawImage(source,0,0,canvas.width,canvas.height);
-        const frame = new VideoFrame(canvas,{timestamp:Math.round(now*1000)});
+        // Stamp both tracks on the capture clock, before encoding or transfer.
+        const timestamp = Math.round(audio ? audio.currentTime*1e6 : now*1000);
+        const frame = new VideoFrame(canvas,{timestamp});
         const keyFrame = now-lastKey>=1500;
         encoder.encode(frame,{keyFrame});
         if (keyFrame) lastKey=now;

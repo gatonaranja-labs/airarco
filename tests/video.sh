@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Only the private loopback server and a generated silent video are used.
+# Only the private loopback server and a generated video with two quiet sync markers are used.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$(mktemp -d)
@@ -10,7 +10,7 @@ cleanup() {
 trap cleanup EXIT
 export AIRARCO_VIDEO_FILE="$root/clip.mp4"
 ffmpeg -nostdin -loglevel error -f lavfi -i "smptebars=size=640x360:rate=24" \
-  -f lavfi -i "anullsrc=r=48000:cl=stereo" -t 2 -c:v libx264 -pix_fmt yuv420p -c:a aac -movflags +faststart "$AIRARCO_VIDEO_FILE"
+  -f lavfi -i "aevalsrc='0.025*sin(2*PI*660*t)*if(lt(mod(t+0.5,1),0.1),sin(PI*mod(t+0.5,1)/0.1),0)':s=48000" -t 2 -c:v libx264 -pix_fmt yuv420p -ac 2 -c:a aac -movflags +faststart "$AIRARCO_VIDEO_FILE"
 python3 -u - "$root" >"$root/port" <<'PY' &
 import http.server, os, sys
 os.chdir(sys.argv[1])

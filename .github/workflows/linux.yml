@@ -178,6 +178,7 @@ jobs:
           AIRARCO_BIN="$PWD/dist/AirArco/bin/airarco" ./tests/virtual.sh
           if [[ $AIRARCO_SERVER == pipewire ]]; then
             python3 tests/flow.py
+            node --test tests/share.mjs
             chmod +x target/video-tests
             AIRARCO_TEST_BIN="$PWD/target/video-tests" ./tests/video.sh
           fi

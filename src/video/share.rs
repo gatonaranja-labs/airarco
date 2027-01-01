@@ -15,6 +15,38 @@ use tungstenite::{
     protocol::WebSocketConfig,
 };
 
+// Binary messages carry the track, capture time in microseconds, then media.
+// The encoder can deliver a video frame after a later block of sound.
+const HEADER: usize = 9;
+const MAX_MESSAGE: usize = 4 * 1024 * 1024 + HEADER;
+
+#[derive(Default)]
+struct CaptureClock {
+    first: Option<(u64, NtpTimestamp)>,
+}
+
+impl CaptureClock {
+    fn read<'a>(
+        &mut self,
+        bytes: &'a [u8],
+        now: NtpTimestamp,
+    ) -> Result<(u8, NtpTimestamp, &'a [u8])> {
+        ensure!(bytes.len() > HEADER, "Captura incompleta.");
+        let micros = u64::from_le_bytes(bytes[1..HEADER].try_into()?);
+        let (start, origin) = *self.first.get_or_insert((micros, now));
+        let delta = (i128::from(micros) - i128::from(start)) as f64 / 1_000_000.;
+        ensure!(
+            (delta - now.secs_f64_since(origin)).abs() < 3.,
+            "Se perdió la sincronización de la captura."
+        );
+        Ok((
+            bytes[0],
+            origin.wrapping_add_secs_f64(delta),
+            &bytes[HEADER..],
+        ))
+    }
+}
+
 pub struct Page {
     listener: TcpListener,
     host: String,
@@ -64,8 +96,8 @@ impl Page {
                 }
             };
             let cfg = WebSocketConfig::default()
-                .max_frame_size(Some(4194305))
-                .max_message_size(Some(4194305));
+                .max_frame_size(Some(MAX_MESSAGE))
+                .max_message_size(Some(MAX_MESSAGE));
             let ws = tungstenite::accept_hdr_with_config(socket, validate, Some(cfg))
                 .map_err(|_| anyhow::anyhow!("Conexión local no válida."))?;
             ws.get_ref()
@@ -134,6 +166,8 @@ pub fn run(
     };
     drop(page);
     let mut mirror = None;
+    let mut with_audio = false;
+    let mut clock = CaptureClock::default();
     let mut setup = Some(connect);
     let handshake = Instant::now();
     while !ctl.cancelled() {
@@ -153,18 +187,21 @@ pub fn run(
                 if setup.is_some() && matches!(mode.as_str(), "video" | "stereo") =>
             {
                 let channel = setup.take().unwrap()()?;
-                mirror = Some(Mirror::open(channel, peer, mode == "stereo")?);
+                with_audio = mode == "stereo";
+                mirror = Some(Mirror::open(channel, peer, with_audio)?);
                 ws.send(Message::text("ready"))?;
-                ctl.progress("Compartiendo pantalla");
+                ctl.progress(if with_audio {
+                    "Pantalla y audio"
+                } else {
+                    "Pantalla sin audio"
+                });
             }
             Ok(Message::Binary(bytes)) => {
                 let session = mirror.as_mut().context("Sesión de captura no iniciada.")?;
-                match bytes.split_first() {
-                    Some((1, frame)) => session.picture(
-                        frame,
-                        NtpTimestamp::now().wrapping_add(Duration::from_millis(250)),
-                    )?,
-                    Some((2, raw)) if raw.len() <= 65536 && raw.len().is_multiple_of(4) => {
+                let (kind, captured, raw) = clock.read(&bytes, NtpTimestamp::now())?;
+                match kind {
+                    1 => session.picture(raw, captured)?,
+                    2 if with_audio && raw.len() <= 65536 && raw.len().is_multiple_of(4) => {
                         let pcm = raw
                             .as_chunks::<2>()
                             .0
@@ -172,7 +209,7 @@ pub fn run(
                             .copied()
                             .map(i16::from_le_bytes)
                             .collect::<Vec<_>>();
-                        session.audio(&pcm)?;
+                        session.audio(&pcm, captured)?;
                     }
                     _ => bail!("Datos de captura no válidos."),
                 }
@@ -195,6 +232,25 @@ pub fn run(
 mod tests {
     use super::*;
     use std::io::Read;
+
+    #[test]
+    fn preserves_capture_time_when_the_encoder_reorders_tracks() -> Result<()> {
+        let mut clock = CaptureClock::default();
+        let packet = |kind: u8, micros: u64| {
+            [vec![kind], micros.to_le_bytes().to_vec(), vec![19; 4]].concat()
+        };
+        let now = NtpTimestamp::now();
+        let (_, audio, _) = clock.read(&packet(2, 4_050_000), now)?;
+        let later = now.wrapping_add(Duration::from_millis(60));
+        let bytes = packet(1, 4_000_000);
+        let (kind, picture, payload) = clock.read(&bytes, later)?;
+        assert_eq!(kind, 1);
+        assert_eq!(payload, &[19; 4]);
+        assert!((audio.secs_f64_since(picture) - 0.05).abs() < 0.000001);
+        assert!(clock.read(&bytes[..HEADER], now).is_err());
+        assert!(clock.read(&packet(1, u64::MAX), now).is_err());
+        Ok(())
+    }
 
     #[test]
     fn only_the_opened_page_can_start_a_capture_session() -> Result<()> {
