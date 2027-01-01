@@ -87,8 +87,10 @@ impl ksni::Tray for Tray {
         ksni::ToolTip {
             title: "AirArco".into(),
             description: self
-                .status
-                .title()
+                .video
+                .selected()
+                .filter(|_| self.video.audio_only)
+                .map_or_else(|| self.status.title(), |display| display.name.clone())
                 .replace('&', "&amp;")
                 .replace('<', "&lt;"),
             ..Default::default()
@@ -515,7 +517,12 @@ pub fn run(launch: Launch) -> Result<()> {
                         sender.request(video::Request::Scan);
                         Action::Refresh
                     }
-                    Action::Route(ids, _) => Action::Route(ids, config::native_groups()),
+                    Action::Route(ids, _) => {
+                        if video.audio_only {
+                            sender.request(video::Request::Stop);
+                        }
+                        Action::Route(ids, config::native_groups())
+                    }
                     other => other,
                 };
                 if let Err(e) = audio::execute(action) {

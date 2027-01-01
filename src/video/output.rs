@@ -23,6 +23,8 @@ pub(super) struct Output {
     worker: Option<JoinHandle<()>>,
     #[cfg(target_os = "linux")]
     child: std::process::Child,
+    #[cfg(target_os = "linux")]
+    _route: crate::audio::CastRoute,
     #[cfg(windows)]
     stop: Arc<AtomicBool>,
 }
@@ -37,14 +39,17 @@ impl Output {
     pub(super) fn open() -> Result<Self> {
         let (tx, blocks) = mpsc::sync_channel(30);
         #[cfg(target_os = "linux")]
+        let route = crate::audio::CastRoute::open()?;
+        #[cfg(target_os = "linux")]
         let (child, worker) = {
+            use anyhow::Context;
             use std::{
                 io::Read,
                 process::{Command, Stdio},
             };
             let mut child = Command::new("parec")
                 .args([
-                    "--device=@DEFAULT_MONITOR@",
+                    &format!("--device={}", route.monitor()),
                     "--raw",
                     "--format=s16le",
                     "--rate=44100",
@@ -55,7 +60,10 @@ impl Output {
                 ])
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
-                .spawn()?;
+                .spawn()
+                .context(
+                    "No se pudo iniciar parec. Comprueba las herramientas de audio en Ajustes.",
+                )?;
             let mut out = child.stdout.take().expect("piped parec");
             let worker = thread::spawn(move || {
                 let mut raw = [0; SAMPLES * 2];
@@ -87,6 +95,8 @@ impl Output {
             worker: Some(worker),
             #[cfg(target_os = "linux")]
             child,
+            #[cfg(target_os = "linux")]
+            _route: route,
             #[cfg(windows)]
             stop,
         })
@@ -168,7 +178,31 @@ mod tests {
             format!("unix:{root}/pulse/native")
         );
         assert_eq!(std::env::var("AIRARCO_TEST_MONITOR")?, root);
+        use crate::config::run;
+        let previous = run("pactl", &["get-default-sink"])?;
+        let other = std::env::var("AIRARCO_TEST_OTHER")?;
+        // Stop must respect an explicit change made outside AirArco.
+        {
+            let route = crate::audio::CastRoute::open()?;
+            assert!(crate::audio::CastRoute::open().is_err());
+            run("pactl", &["set-default-sink", &other])?;
+            drop(route);
+            assert_eq!(run("pactl", &["get-default-sink"])?, other);
+            run("pactl", &["set-default-sink", &previous])?;
+        }
         let mut output = Output::open()?;
+        let sink = run("pactl", &["get-default-sink"])?;
+        assert!(sink.starts_with("airarco_cast_"));
+        let sinks: Vec<serde_json::Value> =
+            serde_json::from_str(&run("pactl", &["-f", "json", "list", "sinks"])?)?;
+        let id = &sinks.iter().find(|s| s["name"] == sink).unwrap()["index"];
+        let streams: Vec<serde_json::Value> =
+            serde_json::from_str(&run("pactl", &["-f", "json", "list", "sink-inputs"])?)?;
+        assert!(
+            !streams.is_empty() && streams.iter().all(|s| s["sink"] == *id),
+            "Playback must leave the PC output"
+        );
+
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {
             if let Some((_, block)) = output.next()? {

@@ -70,7 +70,8 @@ fn describe(s: &Value, info: &Value) -> Option<Device> {
         || p["device.api"] == "raop"
         || p["raop.ip"].is_string()
         || strv(&s["driver"]).starts_with("module-raop-sink");
-    if name.starts_with(PREFIX)
+    if name.starts_with(CAST_PREFIX)
+        || name.starts_with(PREFIX)
         || (!air
             && (matches!(name, "auto_null" | "dummy_output")
                 || p["node.virtual"] == "true"
@@ -96,6 +97,9 @@ fn describe(s: &Value, info: &Value) -> Option<Device> {
         running: s["state"] == "RUNNING",
         volume: ((volume * 100 + 32768) / 65536).min(100) as u8,
         muted: s["mute"] == true,
+        server_volume: s["flags"]
+            .as_array()
+            .is_some_and(|flags| flags.iter().any(|flag| flag == "HW_VOLUME_CTRL")),
         ..Default::default()
     };
     if air {
@@ -253,8 +257,102 @@ fn normal_stream(s: &Value) -> bool {
             "filter" | "production" | "phone"
         )
 }
+const CAST_PREFIX: &str = "airarco_cast_";
+
+/// The only destination of the redirected playback streams is a temporary
+/// sink. Capture its monitor explicitly so a default change cannot cause echo.
+pub(crate) struct CastRoute {
+    previous: String,
+    sink: String,
+    module: String,
+}
+
+impl CastRoute {
+    pub(crate) fn open() -> Result<Self> {
+        let _lock = audio_lock()?;
+        let previous = run("pactl", &["get-default-sink"])?;
+        ensure!(
+            !previous.is_empty() && !previous.starts_with(CAST_PREFIX),
+            "Ya se está enviando audio a otra pantalla."
+        );
+        let sink = format!("{CAST_PREFIX}{}", uuid::Uuid::new_v4().simple());
+        let module = run(
+            "pactl",
+            &[
+                "load-module",
+                "module-null-sink",
+                &format!("sink_name={sink}"),
+                "rate=44100",
+                "channels=2",
+                "sink_properties=device.description=AirArco_TV",
+            ],
+        )
+        .context("El servidor de audio no permite crear una salida exclusiva para la TV.")?;
+        let route = Self {
+            previous,
+            sink,
+            module,
+        };
+        let result = route.activate();
+        drop(_lock);
+        result?;
+        Ok(route)
+    }
+    fn activate(&self) -> Result<()> {
+        for _ in 0..25 {
+            let sinks = pulse("sinks")?;
+            if sinks.iter().any(|s| s["name"] == self.sink) {
+                let current = default_sink();
+                ensure!(
+                    current == self.previous || current == self.sink,
+                    "La salida de audio cambió durante la conexión."
+                );
+                // A server can select the newly loaded sink automatically.
+                switch_from(&self.previous, &self.sink, true)?;
+                ensure!(
+                    default_sink() == self.sink,
+                    "No se pudo redirigir el audio a la TV."
+                );
+                return Ok(());
+            }
+            sleep(Duration::from_millis(40));
+        }
+        bail!("No se pudo preparar la salida exclusiva para la TV.")
+    }
+    pub(crate) fn monitor(&self) -> String {
+        format!("{}.monitor", self.sink)
+    }
+}
+
+impl Drop for CastRoute {
+    fn drop(&mut self) {
+        let _guard = audio_lock().ok();
+        // Do not undo another routing decision or unload a reused module ID.
+        let owns = run("pactl", &["list", "short", "modules"]).is_ok_and(|modules| {
+            modules.lines().any(|line| {
+                let mut fields = line.split('\t');
+                fields.next() == Some(self.module.as_str())
+                    && fields.next() == Some("module-null-sink")
+                    && fields.next().is_some_and(|args| {
+                        args.split_whitespace()
+                            .any(|part| part.strip_prefix("sink_name=") == Some(&self.sink))
+                    })
+            })
+        });
+        if !owns {
+            return;
+        }
+        if default_sink() == self.sink {
+            let _ = switch_from(&self.sink, &self.previous, false);
+        }
+        unload(&self.module);
+    }
+}
+
 fn switch(target: &str) -> Result<()> {
-    let old = default_sink();
+    switch_from(&default_sink(), target, false)
+}
+fn switch_from(old: &str, target: &str, exclusive: bool) -> Result<()> {
     if old == target {
         return Ok(());
     }
@@ -268,8 +366,16 @@ fn switch(target: &str) -> Result<()> {
         .iter()
         .filter(|s| previous.is_some() && s["sink"].as_u64() == previous && normal_stream(s))
     {
-        if let Some(i) = s["index"].as_u64() {
-            let _ = run("pactl", &["move-sink-input", &i.to_string(), target]);
+        if let Some(i) = s["index"].as_u64()
+            && run("pactl", &["move-sink-input", &i.to_string(), target]).is_err()
+            && exclusive
+            && pulse("sink-inputs")?
+                .iter()
+                .any(|input| input["index"] == i && input["sink"].as_u64() == previous)
+        {
+            bail!(
+                "Una aplicación sigue usando la salida local. Selecciona la salida predeterminada en esa aplicación."
+            );
         }
     }
     Ok(())
@@ -357,7 +463,10 @@ fn route(ids: &[String], native: bool) -> Result<String> {
     let target = if outputs.len() > 1 {
         let name = mix_name(&outputs);
         if !old_mixes.contains_key(&name) {
-            created = Some(create_mix(&outputs, &name, server)?);
+            created = Some(
+                create_mix(&outputs, &name, server)
+                    .context("No se pudieron agrupar estas salidas. Prueba con una sola.")?,
+            );
         }
         name
     } else {
@@ -422,9 +531,13 @@ fn level(id: &str, mute: bool, value: u8) -> Result<()> {
     }
     Ok(())
 }
-pub fn execute(action: Action) -> Result<String> {
+fn audio_lock() -> Result<std::fs::File> {
     let lock = std::fs::File::create(config::runtime_dir()?.join("airarco-audio.lock"))?;
     lock.lock()?;
+    Ok(lock)
+}
+pub fn execute(action: Action) -> Result<String> {
+    let _lock = audio_lock()?;
     match action {
         Action::Refresh => {}
         Action::Reconcile => {
@@ -469,13 +582,14 @@ mod tests {
             &json!({
                 "name":"raop_output.Office.local",
                 "driver":"module-raop-sink.c",
+                "flags":["NETWORK","HW_VOLUME_CTRL"],
                 "properties":{"device.string":"192.0.2.21:7000"},
                 "volume":{"left":{"value":65536}}
             }),
             &Value::Null,
         )
         .unwrap();
-        assert!(device.air && device.mac.is_empty());
+        assert!(device.air && device.server_volume && device.mac.is_empty());
         assert_eq!(device.ip, Some(std::net::Ipv4Addr::new(192, 0, 2, 21)));
     }
     #[test]

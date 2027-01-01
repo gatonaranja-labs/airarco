@@ -23,8 +23,8 @@ struct Panel {
     tx: mpsc::Sender<(Action, bool)>,
     busy: bool,
     notice: Option<String>,
-    controls: Option<String>,
-    drag: Option<(String, Bounds<Pixels>, u8)>,
+    connecting: Vec<String>,
+    volume: outputs::VolumeControl,
     focus: FocusHandle,
 }
 impl Panel {
@@ -39,6 +39,11 @@ impl Panel {
                     if this
                         .update(cx, |this, cx| {
                             this.updates = Some(view);
+                            if this.video.audio_only != video.audio_only
+                                || this.video.audio_ready != video.audio_ready
+                            {
+                                let _ = this.tx.send((Action::Refresh, this.settings));
+                            }
                             this.video = video;
                             cx.notify();
                         })
@@ -63,15 +68,29 @@ impl Panel {
         }
         thread::spawn(move || {
             let mut diagnostics = false;
+            let mut deferred = None;
             loop {
-                let (action, requested) = match rx.recv_timeout(Duration::from_secs(4)) {
-                    Ok((action, settings)) => {
-                        diagnostics = settings;
-                        (action, true)
-                    }
-                    Err(mpsc::RecvTimeoutError::Timeout) => (Action::Refresh, false),
-                    Err(_) => break,
+                let incoming = match deferred.take() {
+                    Some(cmd) => Ok(cmd),
+                    None => rx.recv_timeout(Duration::from_secs(4)),
                 };
+                let (action, requested) =
+                    match incoming {
+                        Ok(msg) => {
+                            let (action, settings) =
+                                crate::device::latest_level(msg, &rx, &mut deferred, |(a, _)| {
+                                    match a {
+                                        Action::Volume(id, _) => Some(id),
+                                        _ => None,
+                                    }
+                                });
+                            diagnostics = settings;
+                            let blocking = !matches!(action, Action::Volume(..));
+                            (action, blocking)
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) => (Action::Refresh, false),
+                        Err(_) => break,
+                    };
                 let mut notice = None;
                 if !matches!(action, Action::Refresh) {
                     let _guard = MUTATION.lock().unwrap();
@@ -114,6 +133,7 @@ impl Panel {
                     .update(cx, |this, cx| {
                         if requested {
                             this.busy = false;
+                            this.connecting.clear();
                         }
                         if !this.busy {
                             this.status = status;
@@ -163,8 +183,8 @@ impl Panel {
             tx,
             busy: true,
             notice: None,
-            controls: None,
-            drag: None,
+            connecting: Vec::new(),
+            volume: Default::default(),
             focus,
         }
     }
@@ -172,7 +192,13 @@ impl Panel {
         if self.busy {
             return;
         }
-        self.busy = true;
+        if let Action::Route(ids, _) = &cmd {
+            self.connecting.clone_from(ids);
+            if self.video.audio_only && self.video.active {
+                crate::tray::video_request(video::Request::Stop);
+            }
+        }
+        self.busy = !matches!(cmd, Action::Volume(..));
         self.notice = None;
         let _ = self.tx.send((cmd, self.settings));
         cx.notify();
@@ -216,7 +242,9 @@ impl Panel {
                             this.send(Action::Refresh, cx)
                         }))
                         .child(text(
-                            if self.busy || self.video.scanning {
+                            if !self.connecting.is_empty() {
+                                "Conectando…".to_owned()
+                            } else if self.busy || self.video.scanning {
                                 "Buscando…".to_owned()
                             } else {
                                 format!("{network} en la red")
@@ -291,7 +319,7 @@ impl Panel {
             let label = if self.selecting {
                 "Reproducir selección"
             } else if count == 2 {
-                "Reproducir en ambos"
+                "Reproducir en 2 salidas"
             } else {
                 "Agrupar salidas"
             };
@@ -577,15 +605,15 @@ impl Render for Panel {
                 }
             }))
             .on_mouse_move(
-                cx.listener(|this, e: &MouseMoveEvent, _, cx| this.drag_to(e.position.x, cx)),
+                cx.listener(|this, e: &MouseMoveEvent, _, cx| this.drag_to(e.position, cx)),
             )
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.finish_drag(cx)),
+                cx.listener(|this, e: &MouseUpEvent, _, cx| this.finish_drag(e.position, cx)),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.finish_drag(cx)),
+                cx.listener(|this, e: &MouseUpEvent, _, cx| this.finish_drag(e.position, cx)),
             )
             .child(
                 div().size_full().relative().child(

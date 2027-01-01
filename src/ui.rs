@@ -31,6 +31,8 @@ impl AssetSource for Assets {
             "laptop" => {
                 r#"<rect x="3.5" y="4.5" width="17" height="12" rx="2"/><path d="M1.5 19.5h21"/>"#
             }
+            "loading" => r#"<path stroke-width="2.3" d="M12 3a9 9 0 1 1-8 5"/>"#,
+            "low" => r#"<path d="M3 9h4l5-4v14l-5-4H3zM15.5 8.5a5 5 0 0 1 0 7"/>"#,
             "volume" => {
                 r#"<path d="M3 9h4l5-4v14l-5-4H3zM15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/>"#
             }
@@ -149,6 +151,14 @@ pub fn frost() -> Background {
     glass(0x39303888, 0x18141e9e)
 }
 
+pub fn spinner(i: usize, c: u32) -> impl IntoElement {
+    icon("loading", 17., c).with_animation(
+        ("connecting", i),
+        Animation::new(std::time::Duration::from_millis(850)).repeat(),
+        |svg, t| svg.with_transformation(Transformation::rotate(percentage(t))),
+    )
+}
+
 pub fn selected_glass(level: u8) -> Background {
     let edge = f32::from(level.min(100)) / 100.;
     linear_gradient(
@@ -175,7 +185,9 @@ pub fn screen_row(
         &view.status
     } else if d.restricted {
         "Solo miembros de Casa"
-    } else if dual || d.standalone_audio(dual) {
+    } else if d.standalone_audio(dual) {
+        "Volumen en la TV"
+    } else if dual {
         "Audio y vídeo"
     } else if d.mirror {
         "Vídeo y pantalla"

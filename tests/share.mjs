@@ -12,7 +12,7 @@ function page() {
   const system={},silent={},fallback={hidden:true},button = {}, status = {}, sound = {checked:true, parentElement:{}};
   const video = {play(){}, videoWidth:640, videoHeight:360, requestVideoFrameCallback(cb){ this.draw = cb; }};
   const screen = {stop(){ this.stopped = true; }};
-  const audio = {readyState:'live', stop(){ this.stopped = true; }};
+  const audio = {readyState:'live', getSettings:()=>({suppressLocalAudioPlayback:true}), stop(){ this.stopped = true; }};
   const ws = {sent:[], send(payload){this.sent.push(payload);}, close(){this.readyState=3;}, readyState:1, bufferedAmount:0};
   const node = {port:{}, connect(){}};
   const capture = {getVideoTracks:()=>[screen],getAudioTracks:()=>[],getTracks:()=>[screen,...capture.getAudioTracks()]};
@@ -51,7 +51,8 @@ function page() {
 test('missing audio retains the selected screen until an explicit choice',async()=>{
   const {button,fallback,system,silent,ws,screen,capture,status}=page();
   await button.onclick();
-  assert.equal(capture.options.audio,true);
+  assert.equal(capture.options.audio.suppressLocalAudioPlayback,true);
+  assert.equal(capture.options.systemAudio,'exclude');
   assert.ok(!screen.stopped && !fallback.hidden && !button.disabled);
   assert.match(status.textContent,/todas las aplicaciones/);
   assert.deepEqual(ws.sent,[]);
@@ -99,6 +100,20 @@ test('monitor errors remain visible after connection close',async()=>{
   ws.onclose({wasClean:true});
   assert.match(status.textContent,/salida predeterminada/);
   assert.ok(screen.stopped);
+});
+
+test('no confirmed local suppression asks before sharing any other audio',async()=>{
+  for (const flag of [false,undefined]) {
+    const {button,ws,audio,screen,capture,fallback,status,silent}=page();
+    capture.getAudioTracks=()=>[audio];
+    audio.getSettings=()=>({suppressLocalAudioPlayback:flag});
+    await button.onclick();
+    assert.ok(audio.stopped && !screen.stopped && !fallback.hidden);
+    assert.match(status.textContent,/silenciar/);
+    assert.deepEqual(ws.sent,[]);
+    await silent.onclick();
+    assert.deepEqual(ws.sent,['video']);
+  }
 });
 
 test('media tracks carry the same capture timestamp and notify on audio loss',async()=>{

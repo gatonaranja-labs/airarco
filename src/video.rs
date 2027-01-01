@@ -76,6 +76,8 @@ pub struct View {
     pub active: bool,
     #[serde(default)]
     pub audio_only: bool,
+    #[serde(default)]
+    pub audio_ready: bool,
     pub status: String,
     pub warning: Option<String>,
 }
@@ -250,7 +252,7 @@ impl View {
                     } else {
                         d.title.clone()
                     };
-                    active = d.active;
+                    active = d.active && !self.audio_only;
                     if row.display.is_none() || !self.active || self.selected() != row.display {
                         actions.push((
                             if row.display.is_some() {
@@ -370,6 +372,11 @@ pub struct Destination<'a> {
 }
 
 impl View {
+    // A TV's audio advertisement alone cannot establish volume control.
+    pub fn adjustable(&self, d: &crate::device::Device) -> bool {
+        d.hardware || d.server_volume || !self.devices.iter().any(|tv| tv.matches(d))
+    }
+
     // An audio and video service for the same hardware share a single row.
     // Friendly names are not identities, two rooms can use the same name.
     pub fn destinations<'a>(&'a self, audio: &'a [crate::device::Device]) -> Vec<Destination<'a>> {
@@ -526,6 +533,7 @@ impl Controller {
                 v.selected = Some(id);
                 v.active = true;
                 v.audio_only = mode == Mode::Audio;
+                v.audio_ready = false;
                 v.warning = None;
                 v.status = "Preparando…".into();
                 self.cancel.store(false, Ordering::Release);
@@ -534,7 +542,11 @@ impl Controller {
                     let result = me.run(&display, mode, None);
                     me.change(|v| {
                         v.active = false;
+                        if v.audio_only {
+                            v.selected = None;
+                        }
                         v.audio_only = false;
+                        v.audio_ready = false;
                         v.status.clear();
                         if !me.cancelled() {
                             match result {
@@ -632,12 +644,18 @@ impl Controller {
             if self.cancelled() {
                 return Ok("");
             }
-            let mut source = output::Output::open()
-                .context("No se pudo abrir el audio del equipo. Comprueba parec.")?;
-            self.progress("Audio del equipo");
+            let mut source = output::Output::open()?;
+            let mut started = false;
             while !self.cancelled() {
                 if let Some((_, block)) = source.next()? {
                     session.push(&block)?;
+                    if !started && !self.cancelled() {
+                        self.change(|v| {
+                            v.audio_ready = true;
+                            v.status = "Volumen en la TV".into();
+                        });
+                        started = true;
+                    }
                 } else {
                     thread::sleep(Duration::from_millis(4));
                 }
@@ -799,7 +817,14 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(view.destinations(&[speaker.clone()]).len(), 2);
+        assert!(view.adjustable(&speaker));
         speaker.mac = "00:11:22:33:44:55".into();
+        assert!(!view.adjustable(&speaker));
+        speaker.hardware = true;
+        assert!(view.adjustable(&speaker));
+        speaker.hardware = false;
+        speaker.server_volume = true;
+        assert!(view.adjustable(&speaker));
         let speakers = [speaker];
         let rows = view.destinations(&speakers);
         assert_eq!(rows.len(), 1);

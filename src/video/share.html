@@ -78,7 +78,10 @@ async function start() {
   }
   if (!window.VideoEncoder || !navigator.mediaDevices?.getDisplayMedia) return fail();
   try {
-    stream = await navigator.mediaDevices.getDisplayMedia({video:{frameRate:{max:30},width:{max:1280},height:{max:720}},audio:sound});
+    stream = await navigator.mediaDevices.getDisplayMedia({video:{frameRate:{max:30},width:{max:1280},height:{max:720}},
+      audio:sound ? {suppressLocalAudioPlayback:true} : false,
+      systemAudio:'exclude'
+    });
   } catch {
     if (!ended) retry('No se compartió la pantalla. Puedes volver a intentarlo.');
     return;
@@ -97,6 +100,10 @@ async function start() {
   if (!sound) return connect('video');
   if (track?.readyState !== 'live' || !window.AudioContext || !window.AudioWorkletNode) {
     return chooseOutput();
+  }
+  // Never expand tab consent to the entire desktop or knowingly play twice.
+  if (track.getSettings?.().suppressLocalAudioPlayback !== true) {
+    return chooseOutput('El navegador no puede silenciar la reproducción local de esta selección.');
   }
   try {
     audio = new AudioContext({sampleRate:44100});
@@ -136,10 +143,10 @@ async function start() {
   }
   return connect('stereo', track);
 }
-function chooseOutput() {
+function chooseOutput(reason = 'El navegador no proporcionó audio.') {
   if (ended) return;
   stream.getAudioTracks().forEach(track => track.stop());
-  statusLine.textContent = 'El navegador no proporcionó audio. El sonido del equipo incluye todas las aplicaciones y notificaciones de la salida predeterminada.';
+  statusLine.textContent = reason + ' Compartir el audio del equipo silencia la salida local y envía todas las aplicaciones y notificaciones de esa salida a la TV.';
   fallback.hidden = false;
   button.className = 'cancel';
   system.onclick = () => connect('system').catch(fail);

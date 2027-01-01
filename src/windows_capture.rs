@@ -47,6 +47,30 @@ impl Pcm {
     }
 }
 
+// The screen sender and audio sender may share a render endpoint.
+// Only the last session may undo a mute applied by AirArco.
+#[derive(Default)]
+struct Silence {
+    users: usize,
+    restore: bool,
+}
+
+impl Silence {
+    fn acquire<E>(&mut self, muted: bool, mute: impl FnOnce() -> Result<(), E>) -> Result<(), E> {
+        if !muted {
+            mute()?;
+            self.restore = true;
+        }
+        self.users += 1;
+        Ok(())
+    }
+
+    fn release(&mut self) -> bool {
+        self.users -= 1;
+        self.users == 0 && std::mem::take(&mut self.restore)
+    }
+}
+
 #[cfg(windows)]
 pub use native::{capture, endpoints, local_level, set_local_level};
 
@@ -204,7 +228,13 @@ mod native {
         Ok(())
     }
 
+    // Keep every COM interface on its capture thread.
+    static MUTED: std::sync::LazyLock<
+        std::sync::Mutex<std::collections::HashMap<String, Silence>>,
+    > = std::sync::LazyLock::new(Default::default);
+
     struct Loopback {
+        volume: IAudioEndpointVolume,
         endpoint: String,
         // Drop GetService's interface before its parent client.
         reader: IAudioCaptureClient,
@@ -216,6 +246,15 @@ mod native {
             // SAFETY: A Loopback always owns a started audio client.
             unsafe {
                 let _ = self.client.Stop();
+                let mut muted = MUTED.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(guard) = muted.get_mut(&self.endpoint) {
+                    if guard.release() && self.volume.GetMute().is_ok_and(|m| m.as_bool()) {
+                        let _ = self.volume.SetMute(false, std::ptr::null());
+                    }
+                    if guard.users == 0 {
+                        muted.remove(&self.endpoint);
+                    }
+                }
             }
         }
     }
@@ -267,8 +306,16 @@ mod native {
                     None,
                 )?;
                 let reader: IAudioCaptureClient = client.GetService()?;
+                let volume: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None)?;
                 client.Start()?;
+                let mut muted = MUTED.lock().unwrap_or_else(|e| e.into_inner());
+                let was_muted = volume.GetMute()?.as_bool();
+                muted
+                    .entry(endpoint.clone())
+                    .or_default()
+                    .acquire(was_muted, || volume.SetMute(true, std::ptr::null()))?;
                 Ok(Self {
+                    volume,
                     endpoint,
                     reader,
                     client,
@@ -416,6 +463,20 @@ mod native {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restore_only_our_own_mute_after_the_last_capture() {
+        let mut s = Silence::default();
+        s.acquire(false, || Ok::<(), ()>(())).unwrap();
+        s.acquire::<()>(true, || panic!("already muted")).unwrap();
+        assert!(!s.release());
+        assert!(s.release());
+        s.acquire::<()>(true, || panic!("user mute")).unwrap();
+        assert!(!s.release());
+        assert!(s.acquire(false, || Err(())).is_err());
+        assert_eq!(s.users, 0);
+        assert!(!s.restore);
+    }
 
     #[test]
     fn pcm_is_signed_stereo_little_endian_across_packets() {

@@ -491,15 +491,18 @@ struct Panel {
     page: Page,
     selecting: bool,
     selected: Vec<String>,
-    controls: Option<String>,
-    drag: Option<(String, Bounds<Pixels>, u8)>,
+    connecting: Vec<String>,
+    volume: outputs::VolumeControl,
     busy: bool,
 }
 
 impl Panel {
     fn send(&mut self, action: Action, cx: &mut Context<Self>) {
         if !self.busy || matches!(action, Action::Release) {
-            self.busy = !matches!(action, Action::Refresh);
+            if let Action::Route(ids) = &action {
+                self.connecting.clone_from(ids);
+            }
+            self.busy = !matches!(action, Action::Refresh | Action::Volume(..));
             send(Request::Audio(action));
             cx.notify();
         }
@@ -622,7 +625,7 @@ impl Panel {
             ));
         } else if count > 0 {
             list = list.child(text(
-                "Se comparte el audio de la salida elegida. La reproducción local continúa.",
+                "Al transmitir, se silencia la salida elegida en el equipo.",
                 12.,
                 DIM,
             ));
@@ -742,15 +745,15 @@ impl Render for Panel {
                 }
             })
             .on_mouse_move(
-                cx.listener(|this, e: &MouseMoveEvent, _, cx| this.drag_to(e.position.x, cx)),
+                cx.listener(|this, e: &MouseMoveEvent, _, cx| this.drag_to(e.position, cx)),
             )
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.finish_drag(cx)),
+                cx.listener(|this, e: &MouseUpEvent, _, cx| this.finish_drag(e.position, cx)),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.finish_drag(cx)),
+                cx.listener(|this, e: &MouseUpEvent, _, cx| this.finish_drag(e.position, cx)),
             )
             .child(
                 row()
@@ -861,6 +864,7 @@ fn popup(x: i32, y: i32) {
                             if this
                                 .update(cx, |this, cx| {
                                     this.busy = view.audio.busy;
+                                    this.connecting.clone_from(&view.audio.connecting);
                                     this.selected.retain(|id| {
                                         view.audio.devices.iter().any(|d| &d.id == id)
                                     });
@@ -900,8 +904,8 @@ fn popup(x: i32, y: i32) {
                         busy: false,
                         selected: vec![],
                         selecting: false,
-                        controls: None,
-                        drag: None,
+                        connecting: Vec::new(),
+                        volume: Default::default(),
                         focus,
                     }
                 })

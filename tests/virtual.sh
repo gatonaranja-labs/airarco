@@ -48,12 +48,17 @@ if [[ $a == raop_output.* ]]; then expected=PulseAudio; fi
 echo "Testing $expected"
 if [[ -n ${AIRARCO_MONITOR_TEST:-} ]]; then
   # A private playback mix, never the user's microphone or desktop.
-  python3 -c 'import sys;sys.stdout.buffer.write(bytes([0,4,0,4,0,252,0,252])*44100*2)' >"$root/pulse.raw"
+  python3 -c 'import sys;sys.stdout.buffer.write(bytes([0,4,0,4,0,252,0,252])*44100*3)' >"$root/pulse.raw"
   pacat -p --device=pc --format=s16le --rate=44100 --channels=2 <"$root/pulse.raw" & tone=$!
   pids+=("$tone")
-  AIRARCO_TEST_MONITOR="$root" "$AIRARCO_MONITOR_TEST" --ignored output_monitor_captures_only_the_test_sink
-  wait "$tone"
+  sleep .4
+  AIRARCO_TEST_MONITOR="$root" AIRARCO_TEST_OTHER="$a" "$AIRARCO_MONITOR_TEST" --ignored output_monitor_captures_only_the_test_sink
   sleep .2
+  [[ $(pactl get-default-sink) == pc ]]
+  local_sink=$(pactl -f json list sinks | jq '.[]|select(.name=="pc")|.index')
+  pactl -f json list sink-inputs | jq -e --argjson n "$local_sink" 'map(.sink)==[$n]'
+  wait "$tone"
+  if grep -q 'airarco_cast_' < <(pactl list short modules); then exit 1; fi
 fi
 pacat -p --client-name=AirArcoTest </dev/zero & pids+=("$!")
 sleep .5

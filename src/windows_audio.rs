@@ -61,6 +61,7 @@ pub struct View {
     pub native: bool,
     pub managed: bool,
     pub busy: bool,
+    pub connecting: Vec<String>,
     pub scanning: bool,
     pub startup: bool,
     pub sources: Vec<(String, String)>,
@@ -277,6 +278,9 @@ impl Worker {
         self.generation += 1;
         if let Some(p) = self.playback.take() {
             p.finish();
+            if let Some(device) = self.view.devices.iter_mut().find(|d| !d.air) {
+                *device = local();
+            }
         }
         if sonos::managed() {
             sonos::enrich(&mut self.view.devices);
@@ -513,19 +517,32 @@ impl Controller {
             };
             worker.mark_active();
             report(worker.view.clone());
-            while let Ok(msg) = rx.recv() {
+            let mut deferred = None;
+            while let Some(msg) = deferred.take().or_else(|| rx.recv().ok()) {
+                let msg = crate::device::latest_level(msg, &rx, &mut deferred, |msg| match msg {
+                    Message::Command(Action::Volume(id, _)) => Some(id),
+                    _ => None,
+                });
                 if matches!(msg, Message::Quit) {
                     break;
                 }
-                if matches!(&msg, Message::Command(a) if !matches!(a, Action::Refresh)) {
+                if let Message::Command(a) = &msg
+                    && !matches!(a, Action::Refresh)
+                {
                     worker.view.warning = None;
-                    worker.view.busy = true;
-                    report(worker.view.clone());
+                    if !matches!(a, Action::Volume(..)) {
+                        if let Action::Route(ids) = a {
+                            worker.view.connecting.clone_from(ids);
+                        }
+                        worker.view.busy = true;
+                        report(worker.view.clone());
+                    }
                 }
                 if let Err(err) = worker.handle(msg) {
                     worker.view.warning = Some(err.to_string());
                 }
                 worker.view.busy = false;
+                worker.view.connecting.clear();
                 worker.mark_active();
                 report(worker.view.clone());
             }

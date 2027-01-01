@@ -27,7 +27,7 @@ mod update;
 mod video;
 #[cfg(windows)]
 mod windows;
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 mod windows_capture;
 use anyhow::Result;
 #[cfg(target_os = "linux")]
