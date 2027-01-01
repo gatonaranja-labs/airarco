@@ -3,6 +3,7 @@
 #[cfg(target_os = "linux")]
 mod avahi;
 mod dialogs;
+mod edits;
 mod http;
 mod media;
 mod mirror;

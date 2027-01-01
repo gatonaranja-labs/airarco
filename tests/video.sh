@@ -11,6 +11,9 @@ trap cleanup EXIT
 export AIRARCO_VIDEO_FILE="$root/clip.mp4"
 ffmpeg -nostdin -loglevel error -f lavfi -i "smptebars=size=640x360:rate=24" \
   -f lavfi -i "aevalsrc='0.025*sin(2*PI*660*t)*if(lt(mod(t+0.5,1),0.1),sin(PI*mod(t+0.5,1)/0.1),0)':s=48000" -t 2 -c:v libx264 -pix_fmt yuv420p -ac 2 -c:a aac -movflags +faststart "$AIRARCO_VIDEO_FILE"
+# MP3 uses a different encoder delay and leaves a partial first packet.
+export AIRARCO_MP3="$root/mp3.mp4"
+ffmpeg -nostdin -loglevel error -i "$AIRARCO_VIDEO_FILE" -c:v copy -ar 44100 -c:a libmp3lame "$AIRARCO_MP3"
 # Unavailable 5.1 AAC default with an alternate stereo track, then a
 # six-channel ALAC track carrying a signal only in the dialogue channel.
 export AIRARCO_ALT_AUDIO="$root/alternate.mp4" AIRARCO_CENTER_AUDIO="$root/center.mp4"

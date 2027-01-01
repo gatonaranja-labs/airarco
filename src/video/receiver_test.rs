@@ -290,7 +290,13 @@ fn receiver(listener: TcpListener, stop: Arc<AtomicBool>, expected: Vec<u8>) -> 
 #[test]
 #[ignore = "uses the local media fixture from tests/video.sh"]
 fn pair_play_stop_and_reconnect_to_stream_video_and_audio() -> Result<()> {
-    let path = PathBuf::from(std::env::var_os("AIRARCO_VIDEO_FILE").unwrap());
+    for key in ["AIRARCO_VIDEO_FILE", "AIRARCO_MP3"] {
+        verify_playback(PathBuf::from(std::env::var_os(key).unwrap())).context(key)?;
+    }
+    Ok(())
+}
+
+fn verify_playback(path: PathBuf) -> Result<()> {
     let expected = std::fs::read(&path)?;
     let listener = TcpListener::bind(LOCAL)?;
     let endpoint = listener.local_addr()?;

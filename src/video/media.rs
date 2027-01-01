@@ -17,7 +17,10 @@ use std::{
 use symphonia::core::{
     audio::{Channels, Position},
     codecs::{
-        audio::{AudioDecoder, well_known::CODEC_ID_AAC},
+        audio::{
+            AudioDecoder,
+            well_known::{CODEC_ID_AAC, CODEC_ID_MP3},
+        },
         video::well_known::{CODEC_ID_H264, extra_data::VIDEO_EXTRA_DATA_ID_AVC_DECODER_CONFIG},
     },
     formats::{FormatReader, TrackType, probe::Hint},
@@ -227,7 +230,8 @@ impl Movie {
             Input::File(path) => Box::new(File::open(path)?),
             Input::Url(url) => Box::new(Remote::open(url)?),
         };
-        let stream = MediaSourceStream::new(source, Default::default());
+        let mut stream = MediaSourceStream::new(source, Default::default());
+        let edits = super::edits::read(&mut stream)?;
         let format = symphonia::default::get_probe()
             .probe(&Hint::new(), stream, Default::default(), Default::default())
             .context("Usa un vídeo MP4 H.264 o un enlace directo compatible.")?;
@@ -267,31 +271,28 @@ impl Movie {
                     Some((track, params, decoder))
                 })
                 .context("No hay una pista de audio compatible. Prueba con AAC estéreo, ALAC, PCM o MP3.")?;
-            // Symphonia 0.6 reports unedited MP4 track lengths. Account for
-            // a single AAC priming frame only when the container corroborates
-            // its full length. Preserve intentional differences in duration.
+            // Feed priming packets into the decoder to build its state, then
+            // discard exactly the preroll the muxer recorded for this track.
             let track_time = track.time_base.context("Falta el reloj de audio.")?;
-            let rate = f64::from(params.sample_rate.unwrap_or(0));
-            let info = format.media_info();
-            let duration = info
-                .time_base
-                .zip(info.duration)
-                .and_then(|(b, d)| b.calc_duration(d));
-            let audio_duration = track.duration.and_then(|d| track_time.calc_duration(d));
-            let priming = params.codec == CODEC_ID_AAC
-                && rate > 0.
+            let rate = params.sample_rate.unwrap_or(0);
+            let skip = if matches!(params.codec, CODEC_ID_AAC | CODEC_ID_MP3)
                 && track.delay.is_none()
-                && audio_duration.zip(duration).is_some_and(|(a, m)| {
-                    let expected = m.as_secs_f64() * rate + 1024.;
-                    let actual = a.as_secs_f64() * rate;
-                    // Some muxers round the last AAC packet up to 1024 frames.
-                    (actual - expected).abs() < 1.
-                        || (actual - (expected / 1024.).ceil() * 1024.).abs() < 1.
-                });
-            let skip = if priming { 1024 } else { 0 };
+                && TimeBase::try_from_recip(rate) == Some(track_time)
+            {
+                edits
+                    .iter()
+                    .find(|(id, _)| *id == track.id)
+                    .map_or(0, |(_, skip)| *skip as usize)
+            } else {
+                0
+            };
             Some(Soundtrack {
                 skip,
-                offset: if priming { 1024. / rate } else { 0. },
+                offset: if skip > 0 {
+                    skip as f64 / f64::from(rate)
+                } else {
+                    0.
+                },
                 id: track.id,
                 time: track_time,
                 decoder,
