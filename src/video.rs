@@ -7,6 +7,7 @@ mod edits;
 mod http;
 mod media;
 mod mirror;
+mod output;
 #[cfg(any(windows, test))]
 pub(crate) use mirror::{Events, start_clock};
 mod pairing;

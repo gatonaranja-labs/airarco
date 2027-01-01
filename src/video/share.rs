@@ -165,7 +165,23 @@ pub fn run(
         thread::sleep(Duration::from_millis(50));
     };
     drop(page);
+    let result = stream(ctl, &mut ws, connect, peer);
+    if result.is_err() {
+        let _ = ws.send(Message::text("failed"));
+    }
+    let _ = ws.close(None);
+    result
+}
+
+fn stream(
+    ctl: &Controller,
+    ws: &mut WebSocket<TcpStream>,
+    connect: impl FnOnce() -> Result<ControlChannel>,
+    peer: SocketAddr,
+) -> Result<()> {
     let mut mirror = None;
+    let mut system = false;
+    let mut output: Option<super::output::Output> = None;
     let mut with_audio = false;
     let mut clock = CaptureClock::default();
     let mut setup = Some(connect);
@@ -173,6 +189,18 @@ pub fn run(
     while !ctl.cancelled() {
         if let Some(s) = &mut mirror {
             Mirror::tick(s)?;
+            if let Some(source) = &mut output {
+                loop {
+                    match source.next() {
+                        Ok(Some((stamp, pcm))) => s.audio(&pcm, stamp)?,
+                        Ok(None) => break,
+                        Err(error) => {
+                            let _ = ws.send(Message::text("audio-failed"));
+                            return Err(error);
+                        }
+                    }
+                }
+            }
         } else {
             ensure!(
                 handshake.elapsed() < Duration::from_secs(180),
@@ -184,13 +212,16 @@ pub fn run(
                 bail!("Se necesita un navegador con captura de pantalla y H.264.")
             }
             Ok(Message::Text(mode))
-                if setup.is_some() && matches!(mode.as_str(), "video" | "stereo") =>
+                if setup.is_some() && matches!(mode.as_str(), "video" | "stereo" | "system") =>
             {
                 let channel = setup.take().unwrap()()?;
                 with_audio = mode == "stereo";
-                mirror = Some(Mirror::open(channel, peer, with_audio)?);
+                system = mode == "system";
+                mirror = Some(Mirror::open(channel, peer, with_audio || system)?);
                 ws.send(Message::text("ready"))?;
-                ctl.progress(if with_audio {
+                ctl.progress(if system {
+                    "Pantalla y audio del equipo"
+                } else if with_audio {
                     "Pantalla y audio"
                 } else {
                     "Pantalla sin audio"
@@ -200,7 +231,18 @@ pub fn run(
                 let session = mirror.as_mut().context("Sesión de captura no iniciada.")?;
                 let (kind, captured, raw) = clock.read(&bytes, NtpTimestamp::now())?;
                 match kind {
-                    1 => session.picture(raw, captured)?,
+                    1 => {
+                        session.picture(raw, captured)?;
+                        if system && output.is_none() {
+                            // The screen is live and the user explicitly selected
+                            // the playback mix. Do not capture during pairing or setup.
+                            ws.get_ref()
+                                .set_read_timeout(Some(Duration::from_millis(5)))?;
+                            output = Some(super::output::Output::open().inspect_err(|_| {
+                                let _ = ws.send(Message::text("audio-failed"));
+                            })?);
+                        }
+                    }
                     2 if with_audio && raw.len() <= 65536 && raw.len().is_multiple_of(4) => {
                         let pcm = raw
                             .as_chunks::<2>()
@@ -224,7 +266,6 @@ pub fn run(
             _ => bail!("Se perdió la conexión con el navegador."),
         }
     }
-    let _ = ws.close(None);
     Ok(())
 }
 

@@ -44,6 +44,15 @@ expected=PipeWire
 if [[ $a == raop_output.* ]]; then expected=PulseAudio; fi
 "$exe" status | jq -e --arg server "$expected" '.setup.server == $server and ([.devices[]|select(.air)] | length == 2)'
 echo "Testing $expected"
+if [[ -n ${AIRARCO_MONITOR_TEST:-} ]]; then
+  # A private playback mix, never the user's microphone or desktop.
+  python3 -c 'import sys;sys.stdout.buffer.write(bytes([0,4,0,4,0,252,0,252])*44100*2)' >"$root/pulse.raw"
+  pacat -p --device=pc --format=s16le --rate=44100 --channels=2 <"$root/pulse.raw" & tone=$!
+  pids+=("$tone")
+  AIRARCO_TEST_MONITOR="$root" "$AIRARCO_MONITOR_TEST" --ignored output_monitor_captures_only_the_test_sink
+  wait "$tone"
+  sleep .2
+fi
 pacat -p --client-name=AirArcoTest </dev/zero & pids+=("$!")
 sleep .5
 check_route() {
@@ -69,4 +78,3 @@ if grep -q 'airarco_mix_' < <(pactl list short modules); then exit 1; fi
 if "$exe" route "$a" missing-device; then exit 1; fi
 [[ $(pactl get-default-sink) == pc ]]
 echo "OK: discovery, single, simultaneous, stream routing, volume, mute, cleanup and disconnect."
-

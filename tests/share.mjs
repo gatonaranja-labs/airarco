@@ -9,7 +9,7 @@ const source = readFileSync(new URL('../src/video/share.html', import.meta.url),
   .split('<script>')[1].split('</script>')[0];
 
 function page() {
-  const button = {}, status = {}, sound = {checked:true, parentElement:{}};
+  const system={},silent={},fallback={hidden:true},button = {}, status = {}, sound = {checked:true, parentElement:{}};
   const video = {play(){}, videoWidth:640, videoHeight:360, requestVideoFrameCallback(cb){ this.draw = cb; }};
   const screen = {stop(){ this.stopped = true; }};
   const audio = {readyState:'live', stop(){ this.stopped = true; }};
@@ -17,11 +17,11 @@ function page() {
   const node = {port:{}, connect(){}};
   const capture = {getVideoTracks:()=>[screen],getAudioTracks:()=>[],getTracks:()=>[screen,...capture.getAudioTracks()]};
   const scope = {
-    addEventListener(){}, location:{host:'127.0.0.1',pathname:'/consent'},
+    setTimeout,clearTimeout,addEventListener(){}, location:{host:'127.0.0.1',pathname:'/consent'},
     WebSocket: class {constructor(){ return ws; }},
-    navigator:{mediaDevices:{getDisplayMedia(opts){capture.options=opts; return capture;}}},
+    navigator:{mediaDevices:{getDisplayMedia(opts){capture.calls=(capture.calls||0)+1;capture.options=opts; return capture;}}},
     document:{
-      querySelector:id=>({'#action':button,'#status':status,'#sound':sound})[id],
+      querySelector:id=>({'#system':system,'#silent':silent,'#fallback':fallback,'#action':button,'#status':status,'#sound':sound})[id],
       createElement:tag=>tag==='video'?video:{getContext:()=>({drawImage(){}})}
     },
     VideoEncoder: class {
@@ -35,6 +35,7 @@ function page() {
     Blob: class {constructor(parts){this.text=parts[0];}},
     AudioContext:class {
       currentTime=2.125;
+      sampleRate=44100;
       resume(){} close(){}
       createMediaStreamSource(){return {connect:()=>node};}
       audioWorklet={addModule:blob=>{capture.worklet=blob.text;}};
@@ -44,20 +45,60 @@ function page() {
   scope.window=scope;
   runInNewContext(source, scope);
   ws.onopen();
-  return {button, status, sound, ws, node, audio, screen, capture, video};
+  return {system,silent,fallback,button, status, sound, ws, node, audio, screen, capture, video};
 }
 
-test('declined sound stops capture before sharing, then allows an explicit video-only retry',async()=>{
-  const {button,status,sound,ws,screen,capture}=page();
+test('missing audio retains the selected screen until an explicit choice',async()=>{
+  const {button,fallback,system,silent,ws,screen,capture,status}=page();
   await button.onclick();
   assert.equal(capture.options.audio,true);
-  assert.ok(screen.stopped && !button.disabled && !sound.disabled);
-  assert.match(status.textContent,/Falta el audio/);
+  assert.ok(!screen.stopped && !fallback.hidden && !button.disabled);
+  assert.match(status.textContent,/todas las aplicaciones/);
   assert.deepEqual(ws.sent,[]);
+  await system.onclick();
+  await silent.onclick();
+  assert.equal(capture.calls,1);
+  assert.deepEqual(ws.sent,['system']);
+  ws.onmessage({data:'ready'});
+  assert.match(status.textContent,/audio del equipo/);
+  screen.onended();
+  assert.ok(screen.stopped && button.hidden && fallback.hidden && ws.readyState===3);
+});
+
+test('a missing browser track also allows video only without opening a second picker',async()=>{
+  const {button,silent,capture,ws}=page();
+  await button.onclick();
+  await silent.onclick();
+  assert.equal(capture.calls,1);
+  assert.deepEqual(ws.sent,['video']);
+});
+
+test('cancelling the prompt cannot start system capture even after an obsolete click',async()=>{
+  const {button,system,screen,ws}=page();
+  await button.onclick();
+  await button.onclick();
+  await system.onclick();
+  assert.ok(screen.stopped);
+  assert.deepEqual(ws.sent,[]);
+});
+
+test('explicit video-only sharing skips the audio prompt',async()=>{
+  const {button,sound,ws,capture,fallback}=page();
   sound.checked=false;
   await button.onclick();
   assert.equal(capture.options.audio,false);
+  assert.ok(fallback.hidden);
   assert.deepEqual(ws.sent,['video']);
+});
+
+test('monitor errors remain visible after connection close',async()=>{
+  const {button,system,ws,status,screen}=page();
+  await button.onclick();
+  await system.onclick();
+  ws.onmessage({data:'audio-failed'});
+  ws.onclose({wasClean:true});
+  assert.match(status.textContent,/salida predeterminada/);
+  assert.ok(screen.stopped);
 });
 
 test('media tracks carry the same capture timestamp and notify on audio loss',async()=>{

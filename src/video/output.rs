@@ -1,0 +1,147 @@
+//! Explicitly selected desktop playback mix. Never fall back to an input device.
+use anyhow::{Result, bail};
+use cidermill_airplay::NtpTimestamp;
+#[cfg(windows)]
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use std::{
+    sync::mpsc::{self, Receiver, SyncSender, TryRecvError},
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+// 10 ms, 44.1 kHz, signed stereo. Keep the capture clock independent of
+// WebSocket traffic (a static screen may produce no new video frames).
+const SAMPLES: usize = 441 * 2;
+type Block = (NtpTimestamp, [i16; SAMPLES]);
+
+pub(super) struct Output {
+    blocks: Receiver<Block>,
+    last: Instant,
+    worker: Option<JoinHandle<()>>,
+    #[cfg(target_os = "linux")]
+    child: std::process::Child,
+    #[cfg(windows)]
+    stop: Arc<AtomicBool>,
+}
+
+fn deliver(tx: &SyncSender<Block>, block: [i16; SAMPLES]) -> bool {
+    let start = NtpTimestamp::now().wrapping_add_secs_f64(-0.010);
+    // Never allow a stalled receiver to accumulate or replay stale audio.
+    tx.try_send((start, block)).is_ok()
+}
+
+impl Output {
+    pub(super) fn open() -> Result<Self> {
+        let (tx, blocks) = mpsc::sync_channel(30);
+        #[cfg(target_os = "linux")]
+        let (child, worker) = {
+            use std::{
+                io::Read,
+                process::{Command, Stdio},
+            };
+            let mut child = Command::new("parec")
+                .args([
+                    "--device=@DEFAULT_MONITOR@",
+                    "--raw",
+                    "--format=s16le",
+                    "--rate=44100",
+                    "--channels=2",
+                    "--latency-msec=20",
+                    "--client-name=AirArco",
+                    "--stream-name=Audio de pantalla",
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .spawn()?;
+            let mut out = child.stdout.take().expect("piped parec");
+            let worker = thread::spawn(move || {
+                let mut raw = [0; SAMPLES * 2];
+                while out.read_exact(&mut raw).is_ok() {
+                    let pcm =
+                        std::array::from_fn(|i| i16::from_le_bytes([raw[i * 2], raw[i * 2 + 1]]));
+                    if !deliver(&tx, pcm) {
+                        break;
+                    }
+                }
+            });
+            (child, worker)
+        };
+        #[cfg(windows)]
+        let (stop, worker) = {
+            let stop = Arc::new(AtomicBool::new(false));
+            let flag = stop.clone();
+            let worker = thread::spawn(move || {
+                let _ = crate::windows_capture::capture(&flag, None, |pcm| {
+                    anyhow::ensure!(deliver(&tx, pcm.try_into()?));
+                    Ok(())
+                });
+            });
+            (stop, worker)
+        };
+        Ok(Self {
+            blocks,
+            last: Instant::now(),
+            worker: Some(worker),
+            #[cfg(target_os = "linux")]
+            child,
+            #[cfg(windows)]
+            stop,
+        })
+    }
+
+    pub(super) fn next(&mut self) -> Result<Option<Block>> {
+        match self.blocks.try_recv() {
+            Ok(block) => {
+                self.last = Instant::now();
+                Ok(Some(block))
+            }
+            Err(TryRecvError::Empty) if self.last.elapsed() < Duration::from_secs(3) => Ok(None),
+            _ => bail!("Se perdió la salida de audio del equipo."),
+        }
+    }
+}
+
+impl Drop for Output {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        self.stop.store(true, Ordering::Release);
+        #[cfg(target_os = "linux")]
+        {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    #[test]
+    #[ignore = "requires the private audio server in tests/virtual.sh"]
+    fn output_monitor_captures_only_the_test_sink() -> Result<()> {
+        let root = std::env::var("XDG_RUNTIME_DIR")?;
+        assert_eq!(
+            std::env::var("PULSE_SERVER")?,
+            format!("unix:{root}/pulse/native")
+        );
+        assert_eq!(std::env::var("AIRARCO_TEST_MONITOR")?, root);
+        let mut output = Output::open()?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if let Some((_, block)) = output.next()? {
+                if block.iter().any(|&s| s.abs_diff(0) > 60) {
+                    return Ok(());
+                }
+            } else {
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+        bail!("No se recibió el audio de prueba.")
+    }
+}
