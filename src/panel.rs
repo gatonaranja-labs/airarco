@@ -3,77 +3,9 @@ use crate::{
     config, popup,
     update::{self, Phase, Request},
 };
+use crate::{ui::*, video};
 use gpui::{Context, prelude::*, *};
-use std::{borrow::Cow, cell::Cell, io::BufRead, rc::Rc, sync::mpsc, thread, time::Duration};
-const WHITE: u32 = 0xfaf9f4;
-const DIM: u32 = 0xc9cdd2;
-const ACCENT: u32 = 0xb1f5d5;
-
-struct Assets;
-impl AssetSource for Assets {
-    fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
-        let p = match path {
-            "brand" => {
-                return Ok(Some(Cow::Borrowed(include_bytes!(
-                    "../assets/brand/horizontal-mint.svg"
-                ))));
-            }
-            "air" => {
-                return Ok(Some(Cow::Borrowed(include_bytes!(
-                    "../assets/brand/symbol-mint.svg"
-                ))));
-            }
-            "speaker" => {
-                r#"<rect x="5.2" y="2" rx="3" width="13.6" height="20"/><circle cx="12" cy="14.4" r="3.6"/><circle cx="12" cy="6.8" r="1"/>"#
-            }
-            "beam" => {
-                r#"<rect x="1.5" y="9" width="21" height="6" rx="2.6"/><path d="M5 12h.1m13.8 0h.1"/>"#
-            }
-            "laptop" => {
-                r#"<rect x="3.5" y="4.5" width="17" height="12" rx="2"/><path d="M1.5 19.5h21"/>"#
-            }
-            "volume" => {
-                r#"<path d="M3 9h4l5-4v14l-5-4H3zM15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/>"#
-            }
-            "mute" => r#"<path d="M3 9h4l5-4v14l-5-4H3zM16 9l6 6m0-6-6 6"/>"#,
-            "settings" => {
-                r#"<path d="M3 6h4m4 0h10M3 12h11m4 0h3M3 18h4m4 0h10"/><circle cx="9" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="9" cy="18" r="2"/>"#
-            }
-            "close" => r#"<path d="M6 6l12 12M18 6 6 18"/>"#,
-            "back" => r#"<path d="m14 5-7 7 7 7"/>"#,
-            "check" => r#"<path d="m5 12 4.5 4.5L19 7" stroke-width="2.8"/>"#,
-            "group" => {
-                r#"<rect x="2.5" y="4" width="8" height="16" rx="2.5"/><rect x="13.5" y="4" width="8" height="16" rx="2.5"/><circle cx="6.5" cy="14.5" r="1.5"/><circle cx="17.5" cy="14.5" r="1.5"/>"#
-            }
-            "refresh" => r#"<path d="M20 10a8 8 0 1 0-.7 6M20 4v6h-6"/>"#,
-            _ => return Ok(None),
-        };
-        Ok(Some(Cow::Owned(format!(r#"<svg width="24" height="24" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" fill="none" stroke="white" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">{p}</svg>"#).into_bytes())))
-    }
-    fn list(&self, _: &str) -> anyhow::Result<Vec<SharedString>> {
-        Ok(vec![])
-    }
-}
-fn icon(name: &'static str, n: f32, color: u32) -> Svg {
-    svg()
-        .path(name)
-        .size(px(n))
-        .flex_shrink_0()
-        .text_color(rgb(color))
-}
-fn row() -> Div {
-    div().flex().items_center()
-}
-fn col() -> Div {
-    div().flex().flex_col()
-}
-fn text(s: impl Into<SharedString>, n: f32, c: u32) -> Div {
-    div()
-        .text_size(px(n))
-        .line_height(px(n + 5.))
-        .text_color(rgb(c))
-        .child(s.into())
-}
+use std::{cell::Cell, io::BufRead, rc::Rc, sync::mpsc, thread, time::Duration};
 fn switch(label: &'static str, checked: bool) -> Stateful<Div> {
     row()
         .id(label)
@@ -103,69 +35,14 @@ fn switch(label: &'static str, checked: bool) -> Stateful<Div> {
                 ),
         )
 }
-fn glass(a: u32, b: u32) -> Background {
-    linear_gradient(
-        140.,
-        linear_color_stop(rgba(a), 0.),
-        linear_color_stop(rgba(b), 1.),
-    )
-}
-fn round_button(name: &'static str) -> Stateful<Div> {
-    row()
-        .id(name)
-        .size(px(31.))
-        .justify_center()
-        .rounded_full()
-        .bg(glass(0xffffff25, 0xffffff10))
-        .border_1()
-        .border_color(rgba(0xffffff24))
-        .hover(|s| s.bg(rgba(0xffffff38)))
-        .cursor_pointer()
-        .child(icon(name, 17., WHITE))
-}
-fn pill(title: &str, primary: bool) -> Stateful<Div> {
-    row()
-        .id(SharedString::from(title.to_string()))
-        .justify_center()
-        .h(px(40.))
-        .w_full()
-        .flex_shrink_0()
-        .gap(px(9.))
-        .rounded_full()
-        .border_1()
-        .border_color(rgba(0xffffff35))
-        .bg(if primary {
-            glass(0xe1e9ebf5, 0xc9d7dcf5)
-        } else {
-            glass(0xffffff24, 0xffffff14)
-        })
-        .hover(move |s| {
-            s.bg(if primary {
-                rgba(0xf7fbfbff)
-            } else {
-                rgba(0xffffff32)
-            })
-        })
-        .cursor_pointer()
-        .when(
-            title.contains("Reproducir") || title.contains("Agrupar"),
-            |e| e.child(icon("group", 20., 0x071d38)),
-        )
-        .child(
-            text(
-                title.to_owned(),
-                14.,
-                if primary { 0x071d38 } else { WHITE },
-            )
-            .font_weight(FontWeight::SEMIBOLD),
-        )
-}
 // The panel is short lived. Let a pending group change finish on window close.
 static MUTATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
 type Reply = (Status, Option<String>, bool);
 struct Panel {
     status: Status,
     settings: bool,
+    video_open: bool,
+    video: video::View,
     updates: Option<update::View>,
     anchored: bool,
     native: bool,
@@ -183,12 +60,13 @@ impl Panel {
         let (reply, queue) = async_channel::unbounded::<Option<Reply>>();
         if std::env::var_os("AIRARCO_PARENT").is_some() {
             let tell = reply.clone();
-            let (state, changes) = async_channel::unbounded::<update::View>();
+            let (state, changes) = async_channel::unbounded::<(update::View, video::View)>();
             cx.spawn(async move |this, cx| {
-                while let Ok(view) = changes.recv().await {
+                while let Ok((view, video)) = changes.recv().await {
                     if this
                         .update(cx, |this, cx| {
                             this.updates = Some(view);
+                            this.video = video;
                             cx.notify();
                         })
                         .is_err()
@@ -275,12 +153,32 @@ impl Panel {
             }
         })
         .detach();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(15))
+                    .await;
+                if this
+                    .update(cx, |this, _| {
+                        if this.video_open && !this.video.active {
+                            crate::tray::video_request(video::Request::Scan);
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
         let focus = cx.focus_handle();
         window.focus(&focus);
         let _ = tx.send((Action::Refresh, false));
         Self {
             status: Status::default(),
             settings: false,
+            video_open: false,
+            video: video::View::default(),
             updates: None,
             anchored,
             native: config::native_groups(),
@@ -827,14 +725,16 @@ impl Panel {
 }
 impl Render for Panel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let subpage = self.settings || self.video_open;
         let head = row()
             .w_full()
             .gap(px(9.))
             .h(px(34.))
             .flex_shrink_0()
-            .when(self.settings, |s| {
+            .when(subpage, |s| {
                 s.child(round_button("back").on_click(cx.listener(|this, _, _, cx| {
                     this.settings = false;
+                    this.video_open = false;
                     this.notice = None;
                     cx.notify();
                 })))
@@ -846,10 +746,17 @@ impl Render for Panel {
                     .when(!self.anchored, |s| {
                         s.on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move())
                     })
-                    .when(self.settings, |s| {
-                        s.child(text("Ajustes", 20., WHITE).font_weight(FontWeight::SEMIBOLD))
+                    .when(subpage, |s| {
+                        s.child(
+                            text(
+                                if self.video_open { "Vídeo" } else { "Ajustes" },
+                                20.,
+                                WHITE,
+                            )
+                            .font_weight(FontWeight::SEMIBOLD),
+                        )
                     })
-                    .when(!self.settings, |s| {
+                    .when(!subpage, |s| {
                         s.child(
                             svg()
                                 .path("brand")
@@ -859,7 +766,19 @@ impl Render for Panel {
                         )
                     }),
             )
-            .when(!self.settings, |s| {
+            .when(!subpage && self.updates.is_some(), |s| {
+                s.child(
+                    round_button("tv")
+                        .when(self.video.active, |b| b.bg(rgba(0x63c8a068)))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.video_open = true;
+                            this.notice = None;
+                            crate::tray::video_request(video::Request::Scan);
+                            cx.notify();
+                        })),
+                )
+            })
+            .when(!subpage, |s| {
                 s.child(
                     round_button("settings").on_click(cx.listener(|this, _, _, cx| {
                         this.settings = true;
@@ -869,7 +788,9 @@ impl Render for Panel {
                 )
             })
             .child(round_button("close").on_click(|_, window, _| window.remove_window()));
-        let body = if self.settings {
+        let body = if self.video_open {
+            controls(&self.video, crate::tray::video_request)
+        } else if self.settings {
             self.options(cx)
         } else {
             self.outputs(cx)
@@ -881,8 +802,9 @@ impl Render for Panel {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
                 if e.keystroke.key == "escape" {
-                    if this.settings || this.selecting {
+                    if this.settings || this.selecting || this.video_open {
                         this.settings = false;
+                        this.video_open = false;
                         this.selecting = false;
                         cx.notify();
                     } else {
@@ -916,15 +838,22 @@ impl Render for Panel {
                         .child(head)
                         .child(
                             col()
-                                .id("scroll")
+                                .id(if self.video_open {
+                                    "video-scroll"
+                                } else if self.settings {
+                                    "options-scroll"
+                                } else {
+                                    "scroll"
+                                })
                                 .flex_1()
                                 .min_h_0()
                                 .overflow_y_scroll()
                                 .child(body.flex_shrink_0()),
                         )
-                        .when_some(self.notice.clone(), |s, msg| {
-                            s.child(text(msg, 12., WHITE).flex_shrink_0().px(px(4.)))
-                        }),
+                        .when_some(
+                            self.notice.clone().filter(|_| !self.video_open),
+                            |s, msg| s.child(text(msg, 12., WHITE).flex_shrink_0().px(px(4.))),
+                        ),
                 ),
             )
     }
