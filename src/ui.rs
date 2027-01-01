@@ -177,6 +177,11 @@ pub fn controls(view: &View, send: impl Fn(Request) + Clone + 'static) -> Div {
             .child(pill("Detener", true).on_click(move |_, _, _| send(Request::Stop)));
         return body;
     }
+    if let Some(warning) = &view.warning {
+        body = body.child(text(warning.clone(), 13., 0xffcf97));
+    } else if !view.status.is_empty() {
+        body = body.child(text(view.status.clone(), 13., ACCENT));
+    }
     if view.devices.is_empty() {
         body = body.child(
             col()
@@ -292,11 +297,6 @@ pub fn controls(view: &View, send: impl Fn(Request) + Clone + 'static) -> Div {
                 )
                 .on_click(move |_, _, _| send(Request::Start(Mode::Pair))),
         );
-    }
-    if let Some(warning) = &view.warning {
-        body = body.child(text(warning.clone(), 13., 0xffcf97));
-    } else if !view.status.is_empty() {
-        body = body.child(text(view.status.clone(), 13., ACCENT));
     }
     body
 }

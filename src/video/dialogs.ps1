@@ -1,5 +1,13 @@
 $ErrorActionPreference = 'Stop'
-[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+# AirArco launches this process without a console. Use only the redirected
+# output pipe and keep the receiver's PIN or password off the command line.
+trap { exit 2 }
+function Write-AirArcoReply([string] $value) {
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($value)
+    $stream = [Console]::OpenStandardOutput()
+    $stream.Write($bytes, 0, $bytes.Length)
+    $stream.Flush()
+}
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 [System.Windows.Forms.Application]::EnableVisualStyles()
@@ -7,7 +15,7 @@ $kind = $env:AIRARCO_DIALOG
 if ($kind -eq 'file') {
     $picker = New-Object System.Windows.Forms.OpenFileDialog
     $picker.Filter = 'Video|*.mp4;*.mov;*.mkv;*.m4v;*.avi;*.ts;*.webm;*.m3u8|Todos|*.*'
-    if ($picker.ShowDialog() -eq 'OK') { [Console]::Write($picker.FileName) }
+    if ($picker.ShowDialog() -eq 'OK') { Write-AirArcoReply $picker.FileName }
     $picker.Dispose()
     exit 0
 }
@@ -41,5 +49,5 @@ $cancel.DialogResult = 'Cancel'
 $window.AcceptButton = $ok
 $window.CancelButton = $cancel
 $window.Controls.AddRange(@($label,$entry,$ok,$cancel))
-if ($window.ShowDialog() -eq 'OK') { [Console]::Write($entry.Text) }
+if ($window.ShowDialog() -eq 'OK') { Write-AirArcoReply $entry.Text }
 $window.Dispose()

@@ -31,6 +31,8 @@ enum Event {
 }
 static TX: OnceLock<mpsc::Sender<Event>> = OnceLock::new();
 const TRAY: u32 = WM_APP + 1;
+const RESTORE_ICON: u32 = WM_APP + 2;
+static TASKBAR_CREATED: OnceLock<u32> = OnceLock::new();
 
 fn emit(e: Event) {
     if let Some(tx) = TX.get() {
@@ -41,6 +43,12 @@ fn emit(e: Event) {
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     // Only handles created by this thread are used on the message loop.
     unsafe {
+        if TASKBAR_CREATED.get() == Some(&msg) {
+            // The shell can *send* (rather than post) TaskbarCreated, so the
+            // message must be handled here even when GetMessageW never sees it.
+            PostMessageW(hwnd, RESTORE_ICON, 0, 0);
+            return 0;
+        }
         if msg == TRAY {
             let mut point = POINT::default();
             GetCursorPos(&mut point);
@@ -61,6 +69,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                         hwnd,
                         null(),
                     );
+                    // Return the focus held by TrackPopupMenu on the next
+                    // message pump iteration, even after dismissal.
+                    PostMessageW(hwnd, WM_NULL, 0, 0);
                     DestroyMenu(menu);
                     match id {
                         1 => emit(Event::Toggle(point.x, point.y)),
@@ -135,13 +146,17 @@ fn shell(background: bool) -> Result<()> {
             "No se pudo añadir el icono."
         );
         let taskbar = RegisterWindowMessageW(w!("TaskbarCreated"));
+        if taskbar != 0 {
+            let _ = TASKBAR_CREATED.set(taskbar);
+        }
         if !background {
             emit(Event::Toggle(-1, -1));
         }
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
-            if msg.message == taskbar {
+            if msg.message == RESTORE_ICON && msg.hwnd == hwnd {
                 Shell_NotifyIconW(NIM_ADD, &item);
+                continue;
             }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
@@ -151,6 +166,32 @@ fn shell(background: bool) -> Result<()> {
         DestroyWindow(hwnd);
     }
     Ok(())
+}
+
+// The native file and PIN dialogs take focus and dismiss the popup. Keep
+// connection errors visible even when that process has already exited.
+fn warn(message: &str) {
+    unsafe {
+        let hwnd = FindWindowW(w!("AirArco.Video.Tray"), null());
+        if hwnd.is_null() {
+            return;
+        }
+        let mut item = NOTIFYICONDATAW {
+            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: hwnd,
+            uID: 1,
+            uFlags: NIF_INFO,
+            dwInfoFlags: NIIF_WARNING,
+            ..Default::default()
+        };
+        for (c, u) in item.szInfoTitle.iter_mut().zip("AirArco".encode_utf16()) {
+            *c = u;
+        }
+        for (c, u) in item.szInfo.iter_mut().zip(message.encode_utf16().take(255)) {
+            *c = u;
+        }
+        Shell_NotifyIconW(NIM_MODIFY, &item);
+    }
 }
 
 fn report(child: &mut Child, view: &View) {
@@ -199,12 +240,19 @@ fn agent(rx: mpsc::Receiver<Event>) {
                     drop(c.stdin.take());
                     let _ = c.wait();
                 } else {
-                    child = launch(x, y, &view).ok();
+                    child = launch(x, y, &view)
+                        .inspect_err(|_| warn("No se pudo abrir el panel."))
+                        .ok();
                     sender.request(Request::Scan);
                 }
             }
             Event::Request(r) => sender.request(r),
             Event::Changed(v) => {
+                if let Some(message) = &v.warning
+                    && v.warning != view.warning
+                {
+                    warn(message);
+                }
                 view = v;
                 if let Some(c) = child.as_mut() {
                     report(c, &view);
@@ -289,11 +337,13 @@ fn popup(x: i32, y: i32) {
     });
     Application::new().with_assets(Assets).run(move |cx| {
         let mut bounds = Bounds::centered(None, size(px(352.), px(460.)), cx);
+        let mut display_id = None;
         if (x, y) != (-1, -1) {
             for display in cx.displays() {
                 let b = display.bounds();
                 let p = point(px(x as f32), px(y as f32));
                 if b.contains(&p) {
+                    display_id = Some(display.id());
                     bounds.origin = point(
                         (p.x - px(176.))
                             .min(b.right() - px(360.))
@@ -307,6 +357,8 @@ fn popup(x: i32, y: i32) {
             }
         }
         let opts = WindowOptions {
+            kind: WindowKind::PopUp,
+            display_id,
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: None,
             window_background: WindowBackgroundAppearance::Blurred,

@@ -102,7 +102,14 @@ impl View {
             .find(|d| Some(&d.name) == self.selected.as_ref())
     }
 
-    fn replace(&mut self, devices: Vec<Display>) {
+    fn replace(&mut self, mut devices: Vec<Display>) {
+        // Avahi does not report our local pairing store. Preserve verified
+        // status while this particular endpoint is still present.
+        for device in &mut devices {
+            device.paired |= self.devices.iter().any(|old| {
+                old.paired && device.name == old.name && device.endpoint == old.endpoint
+            });
+        }
         self.devices = devices;
         if self.selected().is_none() && !self.active {
             self.selected = match self.devices.as_slice() {
@@ -304,7 +311,7 @@ impl Controller {
         let opts = options()
             .to(format!("airplay:{}", display.endpoint))
             .on_pin(move |req| me.pin(req));
-        if mode == Mode::Pair || (mode == Mode::Mirror && display.pin && !display.paired) {
+        if mode == Mode::Pair {
             self.progress("Enlazando pantalla…");
             tvpipe::pair_with(&display.endpoint, &opts, |req| self.pin(req))
                 .map_err(|e| anyhow::anyhow!(friendly(&e)))?;
@@ -315,38 +322,67 @@ impl Controller {
                     }
                 }
             });
-            if mode == Mode::Pair {
-                return Ok("Pantalla enlazada.");
-            }
+            return Ok("Pantalla enlazada.");
         }
         if self.cancelled() {
             return Ok("");
         }
-        self.progress("Conectando…");
-        let session = match input {
-            Some(i) => tvpipe::play(i, opts),
-            None => {
-                self.progress("Elige qué compartir en el navegador.");
-                tvpipe::share(None, opts.open_share_page(true))
+        // A PIN flag is only a hint. Try the saved authorization first.
+        // play() handles pairing on demand. share() reports it asynchronously.
+        let mut retry = mode == Mode::Mirror;
+        let mut input = input;
+        let end = loop {
+            self.progress("Conectando…");
+            let session = match input.take() {
+                Some(i) => tvpipe::play(i, opts.clone()),
+                None => {
+                    self.progress("Elige qué compartir en el navegador.");
+                    tvpipe::share(None, opts.clone().open_share_page(cfg!(windows)))
+                }
             }
-        }
-        .map_err(|e| anyhow::anyhow!(friendly(&e)))?;
-        let mut started = false;
-        while !session.wait_timeout(Duration::from_millis(150)) {
-            if self.cancelled() {
-                let _ = session.stop();
-                return Ok("");
+            .map_err(|e| anyhow::anyhow!(friendly(&e)))?;
+            #[cfg(target_os = "linux")]
+            let opener = if mode == Mode::Mirror && !self.cancelled() {
+                session.share_url().map(open_share_page).transpose()?
+            } else {
+                None
+            };
+            let mut started = false;
+            while !session.wait_timeout(Duration::from_millis(150)) {
+                if self.cancelled() {
+                    let _ = session.stop();
+                    return Ok("");
+                }
+                #[cfg(target_os = "linux")]
+                if !started
+                    && opener
+                        .as_ref()
+                        .is_some_and(|r| matches!(r.try_recv(), Ok(false)))
+                {
+                    let _ = session.stop();
+                    bail!("No se pudo abrir el navegador. Comprueba el navegador predeterminado.");
+                }
+                if !started && session.started().is_some() {
+                    started = true;
+                    self.progress(if mode == Mode::Mirror {
+                        "Compartiendo pantalla"
+                    } else {
+                        "Transmitiendo vídeo"
+                    });
+                }
             }
-            if !started && session.started().is_some() {
-                started = true;
-                self.progress(if mode == Mode::Mirror {
-                    "Compartiendo pantalla"
-                } else {
-                    "Transmitiendo vídeo"
-                });
+            match session.wait() {
+                Ok(end) => break end,
+                Err(e) if retry && e.code() == Some("pairing-required") && !self.cancelled() => {
+                    retry = false;
+                    self.run(display, Mode::Pair, None)?;
+                    if self.cancelled() {
+                        return Ok("");
+                    }
+                }
+                Err(e) => bail!(friendly(&e)),
             }
-        }
-        let end = session.wait().map_err(|e| anyhow::anyhow!(friendly(&e)))?;
+        };
         match end.reason {
             tvpipe::events::EndReason::Error => bail!("No se pudo reproducir el contenido."),
             tvpipe::events::EndReason::ReceiversGone => {
@@ -355,6 +391,28 @@ impl Controller {
             _ => Ok("Transmisión finalizada."),
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn open_share_page(url: String) -> Result<std::sync::mpsc::Receiver<bool>> {
+    use std::process::{Command, Stdio};
+    ensure!(
+        url.starts_with("http://127.0.0.1:"),
+        "Página de captura no válida."
+    );
+    let mut child = Command::new("xdg-open")
+        .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("Instala xdg-utils para abrir el navegador.")?;
+    // Some desktop openers stay attached until the entire browser exits.
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let _ = tx.send(child.wait().is_ok_and(|s| s.success()));
+    });
+    Ok(rx)
 }
 
 // Commands are also useful on Linux desktops without a notification area.
@@ -431,6 +489,9 @@ mod tests {
         assert_eq!(view.selected.as_deref(), Some("Sala"));
         view.replace(vec![device("TV"), device("Sala")]);
         assert_eq!(view.selected.as_deref(), Some("Sala"));
+        view.devices[1].paired = true;
+        view.replace(vec![device("Sala")]);
+        assert!(view.devices[0].paired);
         let mut locked = device("TV");
         locked.restricted = true;
         view.replace(vec![locked]);
