@@ -1,16 +1,48 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+#[cfg(target_os = "linux")]
 mod audio;
+#[cfg(target_os = "linux")]
 mod brand;
+#[cfg(target_os = "linux")]
 mod config;
+#[cfg(target_os = "linux")]
 mod panel;
+#[cfg(target_os = "linux")]
 mod platform;
+#[cfg(target_os = "linux")]
 mod popup;
+#[cfg(target_os = "linux")]
 mod sonos;
+#[cfg(target_os = "linux")]
 mod tray;
+mod ui;
+#[cfg(target_os = "linux")]
 mod update;
-use anyhow::{Context, Result, bail};
+mod video;
+#[cfg(windows)]
+mod windows;
+use anyhow::Result;
+#[cfg(target_os = "linux")]
+use anyhow::{Context, bail};
+#[cfg(target_os = "linux")]
 use audio::Action;
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("video-list" | "cast" | "pair" | "mirror") => return video::command(&args),
+        Some("--version" | "-V") => {
+            println!("AirArco {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        _ => {}
+    }
+    #[cfg(windows)]
+    return windows::run(&args);
+    #[cfg(target_os = "linux")]
+    linux(args)
+}
+#[cfg(target_os = "linux")]
+fn linux(args: Vec<String>) -> Result<()> {
     let arg = |n: usize| args.get(n).cloned().context("Falta un argumento");
     let action = match args.first().map(String::as_str) {
         None => return tray::run(tray::Launch::Open),
@@ -35,13 +67,9 @@ fn main() -> Result<()> {
         Some("mute") => Action::Mute(arg(1)?, arg(2)?.parse()?),
         Some("release") => Action::Release,
         Some("setup") => Action::Setup,
-        Some("--version" | "-V") => {
-            println!("AirArco {}", env!("CARGO_PKG_VERSION"));
-            return Ok(());
-        }
         Some("--help" | "-h") => {
             println!(
-                "airarco [--version | --check-updates | --tray | --toggle | --quit | --panel | status | setup | route ID... | mix ID... | volume ID 0-100 | mute ID true/false | release]"
+                "airarco [--version | --check-updates | --tray | --toggle | --quit | --panel | video-list | cast DISPLAY FILE_OR_URL | pair DISPLAY | mirror DISPLAY | status | setup | route ID... | mix ID... | volume ID 0-100 | mute ID true/false | release]"
             );
             return Ok(());
         }

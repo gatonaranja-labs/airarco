@@ -3,6 +3,7 @@ use crate::{
     brand::PanelTone,
     config, sonos,
     update::{self, Report, Request, View},
+    video,
 };
 use anyhow::Result;
 use ksni::{MenuItem, blocking::TrayMethods, menu::StandardItem};
@@ -34,6 +35,8 @@ enum Event {
     Open(PanelRequest),
     Act(Action),
     Update(Request),
+    Video(video::Request),
+    VideoState(video::View),
     Progress(Report),
     Changed,
     Quit,
@@ -43,6 +46,7 @@ struct Tray {
     status: Status,
     tone: PanelTone,
     updates: View,
+    casting: bool,
 }
 impl Tray {
     fn action(label: String, action: Action) -> MenuItem<Self> {
@@ -123,6 +127,18 @@ impl ksni::Tray for Tray {
             ));
         }
         items.push(MenuItem::Separator);
+        if self.casting {
+            items.push(
+                StandardItem {
+                    label: "Detener vídeo".into(),
+                    activate: Box::new(|t: &mut Self| {
+                        let _ = t.tx.send(Event::Video(video::Request::Stop));
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+            );
+        }
         items.push(Self::action("Buscar dispositivos".into(), Action::Refresh));
         let action = self.updates.action();
         items.push(
@@ -159,15 +175,28 @@ pub fn update_request(request: &Request) -> Result<()> {
     Ok(())
 }
 
-fn panel_status(panel: &mut Option<Child>, updates: &View) {
+pub fn video_request(request: video::Request) {
+    if let Ok(dir) = config::runtime_dir()
+        && let Ok(socket) = UnixDatagram::unbound()
+        && let Ok(msg) = serde_json::to_string(&request)
+    {
+        let _ = socket.send_to(format!("video\n{msg}").as_bytes(), dir.join("airarco.sock"));
+    }
+}
+fn panel_status(panel: &mut Option<Child>, updates: &View, video: &video::View) {
     if let Some(stdin) = panel.as_mut().and_then(|p| p.stdin.as_mut())
-        && let Ok(msg) = serde_json::to_string(updates)
+        && let Ok(msg) = serde_json::to_string(&(updates, video))
     {
         let _ = writeln!(stdin, "{msg}");
     }
 }
 
-fn toggle(panel: &mut Option<Child>, updates: &View, request: PanelRequest) -> Result<()> {
+fn toggle(
+    panel: &mut Option<Child>,
+    updates: &View,
+    video: &video::View,
+    request: PanelRequest,
+) -> Result<()> {
     if let Some(child) = panel
         && child.try_wait()?.is_none()
     {
@@ -193,7 +222,7 @@ fn toggle(panel: &mut Option<Child>, updates: &View, request: PanelRequest) -> R
             .env("AIRARCO_PARENT", "1")
             .spawn()?,
     );
-    panel_status(panel, updates);
+    panel_status(panel, updates, video);
     Ok(())
 }
 fn notify(message: &str) {
@@ -254,6 +283,11 @@ pub fn run(launch: Launch) -> Result<()> {
         let _ = progress.send(Event::Progress(report));
     });
     let mut updates = View::default();
+    let video_tx = tx.clone();
+    let sender = video::Controller::new(move |state| {
+        let _ = video_tx.send(Event::VideoState(state));
+    });
+    let mut video = video::View::default();
     let ipc = tx.clone();
     thread::spawn(move || {
         let mut bytes = [0; 4096];
@@ -264,6 +298,10 @@ pub fn run(launch: Launch) -> Result<()> {
             let (action, token) = msg.split_once('\n').unwrap_or((msg, ""));
             let event = match action {
                 "quit" => Event::Quit,
+                "video" => match serde_json::from_str(token) {
+                    Ok(request) => Event::Video(request),
+                    Err(_) => continue,
+                },
                 "update" => match serde_json::from_str(token) {
                     Ok(request) => Event::Update(request),
                     Err(_) => continue,
@@ -285,6 +323,7 @@ pub fn run(launch: Launch) -> Result<()> {
         toggle(
             &mut panel,
             &updates,
+            &video,
             PanelRequest {
                 token,
                 dismiss_on_blur: launch == Launch::Toggle,
@@ -299,6 +338,7 @@ pub fn run(launch: Launch) -> Result<()> {
         status: Status::default(),
         tone: PanelTone::detect(),
         updates: updates.clone(),
+        casting: false,
     }
     .assume_sni_available(true)
     .spawn()
@@ -381,14 +421,29 @@ pub fn run(launch: Launch) -> Result<()> {
             interval
         };
         match rx.recv_timeout(wait) {
-            Ok(Event::Open(request)) => toggle(&mut panel, &updates, request)?,
+            Ok(Event::Open(request)) => toggle(&mut panel, &updates, &video, request)?,
+            Ok(Event::Video(request)) => sender.request(request),
+            Ok(Event::VideoState(state)) => {
+                if video.active != state.active
+                    && let Some(handle) = &handle
+                {
+                    handle.update(|t| t.casting = state.active);
+                }
+                if state.warning != video.warning
+                    && let Some(message) = &state.warning
+                {
+                    notify(message);
+                }
+                video = state;
+                panel_status(&mut panel, &updates, &video);
+            }
             Ok(Event::Update(request)) => {
                 let _ = worker.send(request);
             }
             Ok(Event::Progress(Report::Notify(message))) => notify(&message),
             Ok(Event::Progress(Report::Changed(view))) => {
                 updates = view;
-                panel_status(&mut panel, &updates);
+                panel_status(&mut panel, &updates, &video);
                 if let Some(handle) = &handle {
                     handle.update(|t| t.updates = updates.clone());
                 }
@@ -396,6 +451,7 @@ pub fn run(launch: Launch) -> Result<()> {
             Ok(Event::Progress(Report::Ready(stage))) => {
                 // Drain the panel's in-flight audio command before replacing the
                 // process. PipeWire/PulseAudio and speaker groups stay running.
+                sender.shutdown();
                 close_children(&mut panel, &mut sub);
                 if let Err(err) = stage.restart() {
                     eprintln!("AirArco update: {err:#}");
@@ -421,6 +477,7 @@ pub fn run(launch: Launch) -> Result<()> {
             Err(_) => {}
         }
     }
+    sender.shutdown();
     close_children(&mut panel, &mut sub);
     fs::remove_file(path)?;
     Ok(())

@@ -14,7 +14,7 @@ for os in arch debian fedora; do
   sed "s|^ *os=/etc/os-release|  os=$root/os-release|" "$app/install.sh" >"$app/simulate"
   for backend in pipewire pulse; do
     plan=$(bash "$app/simulate" --audio "$backend" --dry-run)
-    [[ $plan == *avahi* && $plan != *cargo* ]]
+    [[ $plan == *avahi* && $plan == *ffmpeg* && $plan == *xdg-utils* && $plan != *cargo* ]]
     if [[ $backend == pulse ]]; then
       [[ $plan == *pulseaudio* && $plan != *pipewire-pulse* && $plan != *pipewire-pulseaudio* ]]
     else
