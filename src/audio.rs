@@ -334,6 +334,64 @@ impl CastRoute {
     }
 }
 
+// A successful move request is asynchronous on PipeWire. Keep the temporary
+// sink alive until the player's links have moved, including when waking a
+// suspended hardware output. Track the client as well as the stream index.
+struct ReturningPlayers {
+    sink: u64,
+    players: Vec<(u64, Option<u64>)>,
+}
+
+impl ReturningPlayers {
+    fn snapshot(name: &str) -> Result<Self> {
+        let sink = pulse("sinks")?
+            .iter()
+            .find(|s| s["name"] == name)
+            .and_then(|s| s["index"].as_u64())
+            .context("Ya no existe la salida de la TV.")?;
+        let players = pulse("sink-inputs")?
+            .iter()
+            .filter(|s| s["sink"] == sink && normal_stream(s))
+            .filter_map(|s| Some((s["index"].as_u64()?, s["client"].as_u64())))
+            .collect();
+        Ok(Self { sink, players })
+    }
+
+    fn pending(&self, stream: &Value) -> Option<u64> {
+        let id = stream["index"].as_u64()?;
+        let output = stream["sink"].as_u64()?;
+        // PA_INVALID_INDEX means the stream survived but lost its output.
+        // Never reclaim a stream the user has sent elsewhere.
+        ((output == self.sink || output == u64::from(u32::MAX))
+            && self.players.contains(&(id, stream["client"].as_u64()))
+            && normal_stream(stream))
+        .then_some(id)
+    }
+
+    fn settle(&self, target: &str) {
+        if self.players.is_empty() {
+            return;
+        }
+        for delay in [60, 90, 160, 300, 450] {
+            sleep(Duration::from_millis(delay));
+            if default_sink() != target {
+                return;
+            }
+            let Ok(streams) = pulse("sink-inputs") else {
+                continue;
+            };
+            let mut waiting = false;
+            for id in streams.iter().filter_map(|s| self.pending(s)) {
+                waiting = true;
+                let _ = run("pactl", &["move-sink-input", &id.to_string(), target]);
+            }
+            if !waiting {
+                return;
+            }
+        }
+    }
+}
+
 impl Drop for CastRoute {
     fn drop(&mut self) {
         let _guard = audio_lock().ok();
@@ -352,10 +410,21 @@ impl Drop for CastRoute {
         if !owns {
             return;
         }
-        if default_sink() == self.sink {
-            let _ = switch_from(&self.sink, &self.previous, false);
+        let players = ReturningPlayers::snapshot(&self.sink).ok();
+        let mut target = default_sink();
+        if target == self.sink {
+            target.clone_from(&self.previous);
+            let _ = switch_from(&self.sink, &target, false);
+        }
+        if let Some(players) = &players {
+            players.settle(&target);
         }
         unload(&self.module);
+        // Some session managers detach links on module removal even when
+        // the move initially succeeded. Recheck the same players only.
+        if let Some(players) = players {
+            players.settle(&target);
+        }
     }
 }
 
@@ -620,6 +689,25 @@ mod tests {
         let d=describe(&json!({"name":"raop_sink.example","description":"Studio","volume":{"left":{"value":32768}}}),&Value::Null).unwrap();
         assert!(d.air && d.mac.is_empty());
         assert_eq!(d.volume, 50);
+    }
+    #[test]
+    fn retry_unlinked_cast_players_without_overriding_other_routes() {
+        let cast = ReturningPlayers {
+            sink: 785,
+            players: vec![(756, Some(90))],
+        };
+        let mut input = json!({"index":756,"client":90,"sink":785,"properties":{}});
+        assert_eq!(cast.pending(&input), Some(756));
+        input["sink"] = json!(u32::MAX);
+        assert_eq!(cast.pending(&input), Some(756));
+        input["client"] = json!(91);
+        assert_eq!(cast.pending(&input), None);
+        input["client"] = json!(90);
+        input["sink"] = json!(54);
+        assert_eq!(cast.pending(&input), None);
+        input["index"] = json!(757);
+        input["sink"] = json!(u32::MAX);
+        assert_eq!(cast.pending(&input), None);
     }
     #[test]
     fn skip_internal_streams() {
