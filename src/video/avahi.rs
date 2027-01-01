@@ -25,7 +25,7 @@ pub(super) fn parse(line: &str) -> Option<Receiver> {
     let txt = |key: &str| {
         f[9].split('"')
             .filter_map(|p| p.split_once('='))
-            .find(|(k, _)| *k == key)
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
             .map(|(_, v)| v)
     };
     let addr: Ipv4Addr = f[7].parse().ok()?;

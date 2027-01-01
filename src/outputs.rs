@@ -237,6 +237,9 @@ impl Panel {
                             )
                             .child(text(sub.to_owned(), 12., DIM).truncate()),
                     )
+                    .when(d.needs_pairing && !d.active, |s| {
+                        s.child(icon("lock", 16., ACCENT))
+                    })
                     .when(d.running && d.active, |s| {
                         s.child(
                             row().gap(px(2.)).mr(px(4.)).children(

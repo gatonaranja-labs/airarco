@@ -20,6 +20,9 @@ pub struct Receiver {
     pub mac: String,
     pub features: Features,
     pub raop: bool,
+    // Keep the RAOP endpoint separate. Dual-service receivers often expose
+    // audio on 5000 and the AirPlay video/control service on 7000.
+    pub(crate) classic: Option<SocketAddr>,
     pub pin: bool,
     pub password: bool,
     pub restricted: bool,
@@ -38,9 +41,18 @@ impl Receiver {
         if addr.port() == 0 || !(socket.ip().is_private() || socket.ip().is_link_local()) {
             return None;
         }
+        let normalize = |id: &str| {
+            let mac = id.trim().replace([':', '-'], "").to_ascii_uppercase();
+            (mac.len() == 12
+                && mac != "000000000000"
+                && mac != "FFFFFFFFFFFF"
+                && mac.bytes().all(|ch| ch.is_ascii_hexdigit()))
+            .then_some(mac)
+        };
         let (prefix, name) = if raop {
             name.split_once('@')
-                .map_or((None, name), |(id, name)| (Some(id.to_owned()), name))
+                .and_then(|(id, name)| normalize(id).map(|mac| (Some(mac), name)))
+                .unwrap_or((None, name))
         } else {
             (None, name)
         };
@@ -48,27 +60,35 @@ impl Receiver {
             return None;
         }
         let mac = prefix
-            .or_else(|| txt("deviceid"))
-            .unwrap_or_default()
-            .replace([':', '-'], "")
-            .to_ascii_uppercase();
-        let mac = if mac.len() == 12 && mac.bytes().all(|ch| ch.is_ascii_hexdigit()) {
-            mac
-        } else {
-            String::new()
-        };
-        let features = txt("features")
-            .or_else(|| txt("ft"))
-            .as_deref()
-            .and_then(Features::parse_txt)
+            .or_else(|| txt("deviceid").and_then(|v| normalize(&v)))
+            .unwrap_or_default();
+        let bits = |key: &str| txt(key).as_deref().and_then(Features::parse_txt);
+        let features = bits("features")
+            .or_else(|| bits("ft"))
             .unwrap_or(Features::EMPTY);
-        let flags = txt("flags")
-            .or_else(|| txt("sf"))
-            .as_deref()
-            .and_then(Features::parse_txt)
+        let flags = bits("flags")
+            .or_else(|| bits("sf"))
             .map_or(0, Features::bits);
-        let password = flags & 0x80 != 0
-            || txt("pw").is_some_and(|s| s == "1" || s.eq_ignore_ascii_case("true"));
+        let yes = |key: &str| txt(key).is_some_and(|s| s == "1" || s.eq_ignore_ascii_case("true"));
+        let password = flags & 0x80 != 0 || yes("pw");
+        let pin = flags & (0x08 | 0x200) != 0 || yes("pin");
+        // A legacy device may omit a field. When it does declare its
+        // transport, require a mode our classic sender actually supports.
+        let allows = |key: &str, value: &str| {
+            txt(key).is_none_or(|items| {
+                items
+                    .split(',')
+                    .any(|item| item.trim().eq_ignore_ascii_case(value))
+            })
+        };
+        let classic = (raop
+            && allows("cn", "1")
+            && allows("et", "0")
+            && allows("tp", "udp")
+            && allows("sr", "44100")
+            && allows("ss", "16")
+            && allows("ch", "2"))
+        .then_some(addr);
         Some(Self {
             name: name.to_owned(),
             model: txt("model").or_else(|| txt("am")).unwrap_or_default(),
@@ -76,11 +96,41 @@ impl Receiver {
             mac,
             features,
             raop,
+            classic,
             password,
-            pin: flags & (0x08 | 0x200) != 0,
-            restricted: txt("acl").as_deref() == Some("1"),
+            pin,
+            restricted: yes("acl"),
         })
     }
+    pub fn has_modern_pairing(&self) -> bool {
+        self.features.intersects(
+            Features::CORE_UTILS_PAIRING_AND_ENCRYPTION | Features::HK_PAIRING_AND_ACCESS_CONTROL,
+        )
+    }
+
+    #[cfg(any(windows, test))]
+    pub fn audio_endpoint(&self) -> Option<(SocketAddr, bool)> {
+        if self.restricted || (!self.raop && !self.features.contains(Features::AUDIO)) {
+            return None;
+        }
+        // Choose once from the advertisement. Never retry a failed
+        // authenticated connection over an unencrypted transport.
+        if self.has_modern_pairing()
+            || self
+                .features
+                .intersects(Features::BUFFERED_AUDIO | Features::PTP)
+        {
+            return Some((self.addr, true));
+        }
+        if !self.pin
+            && !self.password
+            && let Some(addr) = self.classic
+        {
+            return Some((addr, false));
+        }
+        (!self.raop).then_some((self.addr, true))
+    }
+
     pub fn supports_video(&self) -> bool {
         !self.raop
             && (self.features.contains(Features::VIDEO_V1)
@@ -88,7 +138,7 @@ impl Receiver {
     }
 }
 
-fn combine(records: impl IntoIterator<Item = Receiver>) -> Vec<Receiver> {
+pub fn combine(records: impl IntoIterator<Item = Receiver>) -> Vec<Receiver> {
     // Devices can share a hostname or a friendly name. Only merge advertisements
     // when they describe the same host and identity.
     let mut all: Vec<Receiver> = Vec::new();
@@ -111,8 +161,17 @@ fn combine(records: impl IntoIterator<Item = Receiver>) -> Vec<Receiver> {
             if old.model.is_empty() {
                 old.model = r.model;
             }
+            old.classic = old.classic.or(r.classic);
             if r.raop {
-                old.features = old.features.with(Features::AUDIO);
+                // Never infer screen support from a speaker-only service.
+                old.features |= Features::AUDIO
+                    | (r.features
+                        & (Features::CORE_UTILS_PAIRING_AND_ENCRYPTION
+                            | Features::HK_PAIRING_AND_ACCESS_CONTROL
+                            | Features::PTP
+                            | Features::BUFFERED_AUDIO));
+            } else {
+                old.features |= r.features;
             }
             old.restricted |= r.restricted;
             old.pin |= r.pin;
@@ -213,5 +272,58 @@ mod tests {
         })
         .unwrap();
         assert!(!r.supports_video());
+    }
+
+    #[test]
+    fn separates_classic_audio_from_video_and_prefers_verified_sessions() {
+        let endpoint = "192.168.0.9:7000".parse().unwrap();
+        let audio = "192.168.0.9:5000".parse().unwrap();
+        let speaker = Receiver::parse("AABBCCDDEEFF@Office", audio, true, |key| match key {
+            "cn" => Some("0,1".into()),
+            "tp" => Some("UDP,TCP".into()),
+            "et" => Some("0,1".into()),
+            _ => None,
+        })
+        .unwrap();
+        for (bits, expected) in [("0x1", (audio, false)), ("0x281,0x10000", (endpoint, true))] {
+            let tv = Receiver::parse("Office", endpoint, false, |k| {
+                (k == "features").then(|| bits.into())
+            })
+            .unwrap();
+            for pair in [[tv.clone(), speaker.clone()], [speaker.clone(), tv]] {
+                let found = combine(pair);
+                assert_eq!(found.len(), 1);
+                assert!(found[0].supports_video());
+                assert_eq!(found[0].addr, endpoint);
+                assert_eq!(found[0].audio_endpoint(), Some(expected));
+            }
+        }
+    }
+
+    #[test]
+    fn respects_legacy_receiver_requirements_and_preserves_room_names() {
+        for (key, value) in [
+            ("tp", "TCP"),
+            ("cn", "0,2"),
+            ("et", "1,4"),
+            ("pin", "true"),
+            ("pw", "1"),
+            ("sr", "48000"),
+            ("acl", "1"),
+        ] {
+            let r = Receiver::parse("Office@Home", "10.2.0.1:5000".parse().unwrap(), true, |k| {
+                (k == key).then(|| value.into())
+            })
+            .unwrap();
+            assert_eq!(r.name, "Office@Home");
+            assert_eq!(r.audio_endpoint(), None);
+        }
+        let receivers = combine(["001122334455", "112233445566"].map(|mac| {
+            Receiver::parse("Office", "10.2.0.1:7000".parse().unwrap(), false, |k| {
+                (k == "deviceid").then(|| mac.into())
+            })
+            .unwrap()
+        }));
+        assert_eq!(receivers.len(), 2);
     }
 }

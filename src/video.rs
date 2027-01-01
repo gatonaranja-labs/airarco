@@ -6,6 +6,8 @@ mod dialogs;
 mod http;
 mod media;
 mod mirror;
+#[cfg(any(windows, test))]
+pub(crate) use mirror::{Events, start_clock};
 mod pairing;
 mod playback;
 pub(crate) mod prompt;
@@ -82,10 +84,7 @@ fn include_display(d: discovery::Receiver) -> Option<Display> {
     }
     let direct = d.features.contains(Features::VIDEO_V1);
     let mirror = d.features.contains(Features::SCREEN);
-    let modern = !direct
-        || d.features
-            .contains(Features::CORE_UTILS_PAIRING_AND_ENCRYPTION)
-        || d.features.contains(Features::HK_PAIRING_AND_ACCESS_CONTROL);
+    let modern = !direct || d.has_modern_pairing();
     let id = if d.mac.is_empty() {
         d.addr.to_string()
     } else {
@@ -111,6 +110,51 @@ fn include_display(d: discovery::Receiver) -> Option<Display> {
     })
 }
 
+// A speaker can share an AirPlay 2 identity with the display on the same device.
+#[cfg(windows)]
+impl Display {
+    pub(crate) fn for_audio(
+        d: &discovery::Receiver,
+        endpoint: std::net::SocketAddr,
+        id: &str,
+    ) -> Self {
+        let id = format!("hap-{id}");
+        Self {
+            name: d.name.clone(),
+            endpoint,
+            paired: pairing::path(&id).is_ok_and(|p| p.is_file()),
+            id,
+            password: d.password,
+            pin: d.password || d.pin,
+            modern: true,
+            direct: false,
+            mirror: false,
+            model: d.model.clone(),
+            restricted: d.restricted,
+        }
+    }
+
+    pub(crate) fn audio_channel(
+        &self,
+        stop: &AtomicBool,
+    ) -> Result<Option<cidermill_airplay::ControlChannel>> {
+        let path = pairing::path(&self.id)?;
+        if !self.pin && !path.try_exists()? {
+            return Ok(None);
+        }
+        let channel = pairing::authorized(self, &path, false, || {
+            let kind = if self.password {
+                dialogs::Ask::Password
+            } else {
+                dialogs::Ask::Pin
+            };
+            dialogs::ask(kind, &self.name, stop)
+        })?
+        .context("Enlace cancelado.")?;
+        Ok(Some(channel))
+    }
+}
+
 pub fn discover() -> Result<Vec<Display>> {
     #[cfg(target_os = "linux")]
     let avahi = thread::spawn(|| crate::config::run("avahi-browse", &["-rtpk", "_airplay._tcp"]));
@@ -121,13 +165,11 @@ pub fn discover() -> Result<Vec<Display>> {
     let mut records = records;
     #[cfg(target_os = "linux")]
     if let Ok(Ok(lines)) = avahi.join() {
-        for record in lines.lines().filter_map(avahi::parse) {
-            if let Some(known) = records.iter_mut().find(|d| d.addr == record.addr) {
-                known.restricted |= record.restricted;
-            } else {
-                records.push(record);
-            }
-        }
+        records = discovery::combine(
+            records
+                .into_iter()
+                .chain(lines.lines().filter_map(avahi::parse)),
+        );
     }
     let mut devices: Vec<_> = records.into_iter().filter_map(include_display).collect();
     ensure!(
@@ -180,7 +222,11 @@ impl View {
                 let mut label = String::new();
                 let mut active = false;
                 if let Some((_, d)) = row.speaker {
-                    label = d.title.clone();
+                    label = if d.needs_pairing && !d.active {
+                        format!("{} · Enlazar", d.title)
+                    } else {
+                        d.title.clone()
+                    };
                     active = d.active;
                     actions.push(("Reproducir audio", Choice::Audio(d.id.clone())));
                 }
@@ -500,28 +546,16 @@ impl Controller {
         if mode == Mode::Pair {
             return Ok("Pantalla enlazada.");
         }
+        let reconnect = || {
+            pairing::authorized(display, &path, false, || Ok(None))?
+                .context("Vuelve a enlazar la pantalla.")
+        };
         match input {
-            Some(source) if display.direct => {
-                playback::play(self, channel, display.endpoint.ip(), source)?
-            }
-            Some(source) => {
-                self.progress("Preparando vídeo…");
-                let movie = media::Movie::open(source)?;
-                if !self.cancelled() {
-                    movie.send(self, channel, display.endpoint)?;
-                }
-            }
+            Some(source) => playback::cast(self, display, channel, source, reconnect)?,
             None => {
                 // Do not keep a control connection idle during browser consent.
                 drop(channel);
-                share::run(
-                    self,
-                    || {
-                        pairing::authorized(display, &path, false, || Ok(None))?
-                            .context("Vuelve a enlazar la pantalla.")
-                    },
-                    display.endpoint,
-                )?;
+                share::run(self, reconnect, display.endpoint)?;
             }
         }
         Ok("Transmisión finalizada.")

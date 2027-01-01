@@ -394,11 +394,11 @@ impl Render for Prompt {
             Ask::Url => ("Abrir enlace", "Pega el enlace directo al vídeo."),
             Ask::Pin => (
                 "Código de AirPlay",
-                "Usa el código que aparece en la pantalla.",
+                "Usa el código que muestra el dispositivo.",
             ),
             Ask::Password => (
                 "Contraseña de AirPlay",
-                "Usa la contraseña configurada en la pantalla.",
+                "Usa la contraseña de este dispositivo.",
             ),
             Ask::File => (
                 "Abrir archivo",

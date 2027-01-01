@@ -22,8 +22,10 @@ Send desktop audio to speakers or cast a video to a display from one tray menu. 
 
 1. Wake the display, enable AirPlay and connect both devices to a trusted private IPv4 network. Enable multicast DNS and allow AirArco on that network.
 2. Click the tray icon. Choose the row with a TV icon. If you see **Enlazar**, click it or choose a video action to start pairing automatically. Check the display name before entering the PIN or password in AirArco.
-3. Choose **Archivo** to drag or pick a file, **Enlace** to paste a direct HTTP or HTTPS URL, or **Duplicar** to select a tab, window or screen in your browser. Audio capture depends on the browser, OS and your consent.
-4. Close the popup without interrupting playback. Choose **Detener vídeo** in the panel or right-click menu to stop.
+3. Choose **Archivo** to drag or pick a file, **Enlace** to paste a direct HTTP or HTTPS URL, or **Duplicar** to select a tab, window or screen in your browser. For sound, leave **Compartir audio** checked, choose a tab and enable audio in the browser picker. If the browser offers no audio track, AirArco stops the selection and lets you retry. Uncheck **Compartir audio** for video only.
+4. Close the popup without interrupting playback. The panel shows **Vídeo y audio** or **Solo vídeo** with elapsed time for mirrored files. Choose **Detener vídeo** in the panel or right-click menu to stop.
+
+When a paired display advertises both playback modes but rejects the direct playback request as unsupported, AirArco tries H.264 mirroring once. Cancellation, access denials and interruptions after playback starts never trigger that retry. For mirrored files, AirArco tries the default soundtrack first, then another decodable track. For best compatibility use H.264 video and stereo AAC-LC in an MP4 file.
 
 Pairing credentials from earlier releases are not imported. Expect to pair once after upgrading. Verified identities are stored per user under `$XDG_CONFIG_HOME/airarco/pairings` (default `~/.config/airarco/pairings`) or `%LOCALAPPDATA%\AirArco\pairings`. Use **Volver a enlazar** if the display forgets the sender.
 
@@ -34,13 +36,17 @@ For direct playback the receiver gets the media URL, including its query paramet
 | Area | Support in this branch | Limits |
 | --- | --- | --- |
 | Linux audio | PipeWire with PulseAudio compatibility or PulseAudio, RAOP, Sonos control | Requires the relevant discovery modules and network access |
-| Windows audio | WASAPI loopback, realtime AirPlay 2 ALAC, unencrypted legacy RAOP, Sonos control | Local playback continues. Protected or exclusive audio may be unavailable |
+| Windows audio | WASAPI loopback, transient and paired AirPlay 2 ALAC, compatible unencrypted RAOP, Sonos control | Local playback continues. Protected or exclusive audio may be unavailable |
 | Linux desktop | X11 and Wayland, StatusNotifierItem, standalone launcher | Position and blur depend on the compositor. A tray extension may be needed on GNOME |
 | Windows desktop | x86-64, native tray menu, per-user installation and updates | Native Windows builds run in CI. Physical audio output requires device testing |
 | Direct video | Compatible AirPlay URL receivers, local files with HTTP seeking | The receiver must support the format. Subscription pages and protected streams are unsupported |
-| Mirrored media | Experimental H.264 passthrough with stereo audio, checked against a software receiver and a Roku TV | Try MP4 with AAC first. No HEVC conversion or FairPlay sender support |
-| Roku | Linux discovery, PIN pairing, saved pairing and a five-second H.264 color-bar clip verified on one TV | Silent test only. Audio, long sessions and other Roku models still need validation |
-| Screen sharing | Browser capture with WebCodecs H.264 over a temporary loopback page | Requires a compatible browser and display. Keep the tab open |
+| Mirrored media | H.264 passthrough and 44.1 kHz stereo ALAC on one clock | AAC-LC mono/stereo, supported ALAC, MP3 and PCM tracks. No HEVC conversion or FairPlay sender support |
+| Roku | Linux discovery, PIN pairing, reconnection and a five-second H.264 clip with clean tones and matching flashes confirmed on one Roku | Other models, Windows playback and long sessions need hardware testing |
+| Screen sharing | Browser capture with WebCodecs H.264 over a temporary loopback page | Audio depends on the browser, OS and selected source. Keep the sharing tab open |
+
+**Choosing a receiver.** AirArco uses advertised capabilities, so the same controls can work with TVs, set-top boxes, speakers, soundbars and AV receivers from different brands. A TV can support video, mirroring or both. Audio-only speakers appear without video actions. An AirPlay receiver is required. Chromecast-only, Miracast-only, DLNA-only and Bluetooth-only devices do not accept an AirPlay stream.
+
+**What the tests cover.** A local software receiver checks the sender's timestamps within 5 ms at two points, including the retry from direct playback. The physical Roku result is a viewer's sync check. TV image processing, external soundbars, Wi-Fi and receiver buffering can still affect timing. A separate MP4 test checks that center-channel dialogue in a 5.1 ALAC mix reaches both stereo channels. Surround AAC requires a compatible alternate track or receiver-native playback.
 
 The sender uses [cidermill-airplay](https://crates.io/crates/cidermill-airplay/0.12.0) for protocol operations and [Symphonia](https://crates.io/crates/symphonia) for media parsing and soundtrack decoding. Normal playback needs no FFmpeg installation. The browser handles screen selection and encoding. A display appearing in discovery does not guarantee that it accepts this sender.
 
@@ -62,7 +68,7 @@ Download [airarco-windows-x86_64.zip](https://github.com/gatonaranja-labs/airarc
 
 **Audio behavior.** WASAPI shares the chosen playback mix, including notifications and any calls on that output. Only selecting a receiver starts capture. The PC can still play locally. Use a silent virtual output for remote-only listening. AirArco does not install a driver, change Windows' default device or record a microphone. **Este equipo** controls the Windows default output. Exclusive or protected audio can be unavailable. An explicitly selected device that disappears is retried for ten seconds without switching to another output.
 
-**Receivers.** Use a trusted private IPv4 network with multicast DNS and allow AirArco on the private network if Windows asks. The sender uses [cidermill-airplay 0.12.0](https://crates.io/crates/cidermill-airplay/0.12.0) (GPL-3.0-or-later) for realtime stereo ALAC. It supports AirPlay 2 receivers accepting transient sessions and legacy RAOP receivers accepting unencrypted audio. Speaker PIN, password and Home-only restrictions can prevent playback. Video pairing is separate. Independent destinations share a timeline, but latency and synchronization depend on the receiver. Sonos hardware controls use local network access on TCP 1400.
+**Receivers.** Use a trusted private IPv4 network with multicast DNS and allow AirArco on the private network if Windows asks. The sender uses [cidermill-airplay 0.12.0](https://crates.io/crates/cidermill-airplay/0.12.0) (GPL-3.0-or-later) for realtime stereo ALAC. AirPlay 2 audio uses a saved verified identity when available. Receivers advertising PIN or password protection prompt locally. A TV and speaker with the same AirPlay 2 identity can reuse one pairing. Other modern receivers must accept a transient session. Home-only devices remain restricted. Legacy receivers need unencrypted UDP with 44.1 kHz stereo ALAC. AirArco keeps separate audio and video ports and never switches to clear audio after failed authentication. Independent destinations share a timeline, but latency and synchronization depend on the receiver. Sonos hardware controls use local network access on TCP 1400.
 
 For video use Direct3D and a browser with WebCodecs for screen sharing. For a source build use stable Rust 1.100 or newer, x64 MSVC, Visual Studio C++ Build Tools and a Windows SDK containing `fxc.exe`. Run `cargo build --release --locked`.
 
@@ -167,10 +173,11 @@ cargo clippy --locked --all-targets --no-deps -- -D warnings
 ./tests/virtual.sh
 AIRARCO_SERVER=pulse ./tests/virtual.sh
 ./tests/desktop.sh
+node --test tests/share.mjs
 ./tests/video.sh
 ```
 
-The video tests use a generated silent clip, a local HTTP server, a software AirPlay receiver and a local capture consent page. They require FFmpeg with libx264, Python 3 and Cargo. They verify PIN pairing, reconnection, direct playback, stop, all 48 H.264 frames and stereo ALAC reception. The audio tests use private audio servers, a silent stream and simulated speakers. They need jq, D-Bus, pactl, pacat and either PipeWire with WirePlumber or PulseAudio. The desktop tests use Xvfb, Openbox, xprop, xmessage, a recent Weston with headless fake seat support, weston-simple-shm, procps and software Vulkan (Mesa Lavapipe). Set `AIRARCO_BIN` to an absolute executable path to test a packaged build.
+The media fixtures use generated test patterns and quiet timing markers, a loopback HTTP server and a software AirPlay receiver. They require FFmpeg with libx264, Python 3 and Cargo. They verify PIN pairing, saved audio and video sessions, direct playback, stop, fallback, all 48 H.264 frames, the decoded tones and their timing. The browser tests use Node.js 20+ with simulated capture devices to check consent, video-only retry, timestamps and loss of sound. These tests never play to a real display or speaker. The audio tests use private audio servers, a silent stream and simulated speakers. They need jq, D-Bus, pactl, pacat and either PipeWire with WirePlumber or PulseAudio. The desktop tests use Xvfb, Openbox, xprop, xmessage, a recent Weston with headless fake seat support, weston-simple-shm, procps and software Vulkan (Mesa Lavapipe). Set `AIRARCO_BIN` to an absolute executable path to test a packaged build.
 
 The `compat/xattr` adapter lets GPUI's archive dependency call xattr 1.x on Linux.
 

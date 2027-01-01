@@ -182,12 +182,15 @@ fn receiver(listener: TcpListener, stop: Arc<AtomicBool>, expected: Vec<u8>) -> 
     let mut stopped = false;
     let mut frames = None;
     let mut sound = None;
-    for _ in 0..3 {
-        // Pair, verify + direct playback, reconnect + mirror.
+    let mut played_audio = false;
+    for _ in 0..5 {
+        // Pair, play, use the same identity for desktop audio, decline
+        // another /play, then accept an authenticated mirror session.
         let mut conn = ReceiverConnection::new(config.clone(), addr.ip(), Box::new(OsRng));
         let mut socket = accept(&listener)?;
         conn.set_peer_ip(socket.peer_addr()?.ip());
         let mut event_socket = None;
+        let mut desktop = None;
         let mut buf = [0; 8192];
         let clock = Instant::now();
         while clock.elapsed() < TIMEOUT {
@@ -210,7 +213,10 @@ fn receiver(listener: TcpListener, stop: Arc<AtomicBool>, expected: Vec<u8>) -> 
                         fetched = true;
                         stop.store(true, Ordering::Release);
                     }
-                    ReceiverEvent::StopPlayback => stopped = true,
+                    ReceiverEvent::StopPlayback => {
+                        stopped = true;
+                        config.switches().set_url_playback(false);
+                    }
                     ReceiverEvent::MirrorStream {
                         stream_connection_id,
                         ..
@@ -225,6 +231,12 @@ fn receiver(listener: TcpListener, stop: Arc<AtomicBool>, expected: Vec<u8>) -> 
                     ReceiverEvent::AudioStream(stream) => {
                         ensure!(!stream.unencrypted);
                         let receiver = RealtimeReceiver::new(stream.shared_key, stream.format)?;
+                        if !played_audio {
+                            // Let the control loop finish RECORD and FLUSH
+                            // before waiting for the first UDP packet.
+                            desktop = Some(receiver);
+                            continue;
+                        }
                         let data = data.try_clone()?;
                         let control = audio.try_clone()?;
                         sound = Some(thread::spawn(move || {
@@ -235,6 +247,17 @@ fn receiver(listener: TcpListener, stop: Arc<AtomicBool>, expected: Vec<u8>) -> 
                         whole_session: true,
                     } => {
                         ensure!(event_socket.is_some());
+                        if let Some(mut receiver) = desktop.take() {
+                            audio.set_read_timeout(Some(TIMEOUT))?;
+                            audio.recv(&mut buf)?;
+                            let n = data.recv(&mut buf)?;
+                            receiver.on_data(&buf[..n])?;
+                            let block = receiver.next_pcm()?.context("missing paired audio")?;
+                            ensure!(
+                                !block.concealed && block.samples == [17; crate::sender::SAMPLES]
+                            );
+                            played_audio = true;
+                        }
                         if let Some(thread) = frames.take() {
                             let video = thread.join().unwrap()?;
                             let pulses = sound
@@ -252,7 +275,7 @@ fn receiver(listener: TcpListener, stop: Arc<AtomicBool>, expected: Vec<u8>) -> 
                                     "audio/video mismatch {difference} s"
                                 );
                             }
-                            ensure!(fetched && stopped);
+                            ensure!(fetched && stopped && played_audio);
                             return Ok(());
                         }
                     }
@@ -297,11 +320,31 @@ fn pair_play_stop_and_reconnect_to_stream_video_and_audio() -> Result<()> {
             use std::os::unix::fs::PermissionsExt;
             ensure!(key.metadata()?.permissions().mode() & 0o077 == 0);
         }
-        playback::play(&ctl, channel, endpoint.ip(), file_input(&path)?)?;
+        playback::cast(&ctl, &d, channel, file_input(&path)?, || {
+            bail!("unexpected retry")
+        })?;
         ensure!(ctl.cancelled());
-        let channel =
-            pairing::authorized(&d, &key, false, || bail!("unexpected PIN prompt"))?.unwrap();
-        media::Movie::open(file_input(&path)?)?.send(&Controller::new(|_| {}), channel, endpoint)
+        let reconnect = || {
+            pairing::authorized(&d, &key, false, || bail!("unexpected PIN prompt"))?
+                .context("missing pairing")
+        };
+        {
+            use crate::sender::{self, Session, Target};
+            let base = sender::origin();
+            let target = Target {
+                addr: endpoint,
+                modern: true,
+            };
+            let mut audio = Session::connect(target, base, Some(reconnect()?))?;
+            audio.send(sender::timeline(base), &[17; sender::SAMPLES])?;
+        }
+        playback::cast(
+            &Controller::new(|_| {}),
+            &d,
+            reconnect()?,
+            file_input(&path)?,
+            reconnect,
+        )
     })();
     let received = peer.join().unwrap();
     if result.is_err() {

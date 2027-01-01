@@ -73,6 +73,7 @@ fn legacy_stream_retransmits_and_tears_down() -> Result<()> {
             modern: false,
         },
         base,
+        None,
     )?;
     let clock = timeline(base);
     assert!(session.send(clock, &[0; 2]).is_err());

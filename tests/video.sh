@@ -11,6 +11,15 @@ trap cleanup EXIT
 export AIRARCO_VIDEO_FILE="$root/clip.mp4"
 ffmpeg -nostdin -loglevel error -f lavfi -i "smptebars=size=640x360:rate=24" \
   -f lavfi -i "aevalsrc='0.025*sin(2*PI*660*t)*if(lt(mod(t+0.5,1),0.1),sin(PI*mod(t+0.5,1)/0.1),0)':s=48000" -t 2 -c:v libx264 -pix_fmt yuv420p -ac 2 -c:a aac -movflags +faststart "$AIRARCO_VIDEO_FILE"
+# Unavailable 5.1 AAC default with an alternate stereo track, then a
+# six-channel ALAC track carrying a signal only in the dialogue channel.
+export AIRARCO_ALT_AUDIO="$root/alternate.mp4" AIRARCO_CENTER_AUDIO="$root/center.mp4"
+ffmpeg -nostdin -loglevel error -i "$AIRARCO_VIDEO_FILE" -f lavfi -i "anullsrc=r=48000:cl=5.1" \
+  -t 2 -map 0:v -map 1:a -map 0:a -c:v copy -c:a:0 aac -c:a:1 copy \
+  -disposition:a:0 default -disposition:a:1 0 "$AIRARCO_ALT_AUDIO"
+ffmpeg -nostdin -loglevel error -i "$AIRARCO_VIDEO_FILE" -f lavfi \
+  -i "aevalsrc=0|0|0.02*sin(2*PI*660*t)|0|0|0:s=48000:c=5.1" \
+  -t 2 -map 0:v -map 1:a -c:v copy -c:a alac "$AIRARCO_CENTER_AUDIO"
 python3 -u - "$root" >"$root/port" <<'PY' &
 import http.server, os, sys
 os.chdir(sys.argv[1])

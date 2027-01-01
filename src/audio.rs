@@ -67,6 +67,8 @@ fn describe(s: &Value, info: &Value) -> Option<Device> {
     let air = name.starts_with("raop_sink.")
         || name.starts_with("raop_output.")
         || p["sess.media"] == "raop"
+        || p["device.api"] == "raop"
+        || p["raop.ip"].is_string()
         || strv(&s["driver"]).starts_with("module-raop-sink");
     if name.starts_with(PREFIX)
         || (!air
@@ -97,10 +99,14 @@ fn describe(s: &Value, info: &Value) -> Option<Device> {
         ..Default::default()
     };
     if air {
-        d.ip = strv(&info["raop.ip"]).parse().ok();
+        d.ip = strv(&info["raop.ip"])
+            .parse()
+            .ok()
+            .or_else(|| strv(&p["raop.ip"]).parse().ok());
         d.model = info["device.model"]
             .as_str()
             .or_else(|| p["device.model"].as_str())
+            .or_else(|| p["device.product.name"].as_str())
             .unwrap_or_default()
             .into();
         if d.ip.is_none() {
@@ -108,7 +114,9 @@ fn describe(s: &Value, info: &Value) -> Option<Device> {
                 .split(['[', ']', ':'])
                 .find_map(|part| part.parse().ok());
         }
-        let host = strv(&info["raop.hostname"])
+        let host = info["raop.hostname"]
+            .as_str()
+            .unwrap_or_else(|| strv(&p["raop.hostname"]))
             .trim_end_matches('.')
             .to_ascii_uppercase();
         if let Some(mac) = host
@@ -486,6 +494,19 @@ mod tests {
         assert!(device.air && device.mac.is_empty());
         assert_eq!(device.ip, Some(std::net::Ipv4Addr::new(192, 0, 2, 21)));
     }
+    #[test]
+    fn reads_node_properties_when_the_module_metadata_is_missing() {
+        let device = describe(&json!({
+            "name":"living-room",
+            "properties":{"device.api":"raop","raop.ip":"192.168.1.9","raop.hostname":"Sonos-AA1122334455.local.","device.product.name":"Arc"},
+            "volume":{"left":{"value":32768}}
+        }), &Value::Null).unwrap();
+        assert!(device.air);
+        assert_eq!(device.ip, Some(std::net::Ipv4Addr::new(192, 168, 1, 9)));
+        assert_eq!(device.mac, "AA1122334455");
+        assert_eq!(device.model, "Sonos Arc");
+    }
+
     #[test]
     fn generic_receiver() {
         let d=describe(&json!({"name":"raop_sink.example","description":"Studio","volume":{"left":{"value":32768}}}),&Value::Null).unwrap();

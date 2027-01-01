@@ -8,6 +8,8 @@ pub struct Device {
     pub id: String,
     pub title: String,
     pub air: bool,
+    #[serde(default)]
+    pub needs_pairing: bool,
     pub active: bool,
     pub running: bool,
     pub volume: u8,
