@@ -4,23 +4,34 @@
 
 # AirPlay for Linux and Windows
 
-Cast a video file, a direct media URL or a screen from your system tray. On Linux, AirArco also sends desktop audio to one or more AirPlay speakers. The app uses Rust and GPUI. Its interface is in Spanish.
+Cast a video file, a direct media URL or a screen from your system tray. AirArco also sends desktop audio to one or more AirPlay speakers. The app uses Rust and GPUI. Its interface is in Spanish.
 
 ## Cast a video
 
 1. Connect the computer and receiver to the same network. Wake the TV and enable AirPlay.
-2. Click the AirArco tray icon. On Linux, click the display icon next to Settings. On Windows the popup opens directly to **Vídeo**. It discovers video receivers when opened and refreshes while visible.
+2. Click the AirArco tray icon. Click the display icon next to Settings. It discovers video receivers when opened and refreshes while visible.
 3. Select the display. Choose **Abrir archivo** for a local video, **Abrir enlace** for a direct HTTP or HTTPS media URL, or **Duplicar pantalla** for experimental screen sharing. For sharing, the browser opens a local page and asks you to choose a tab, window or screen. Available sound sources depend on the browser and OS.
 4. If prompted, enter the code shown on your TV in the local dialog. You can also use **Enlazar pantalla** to initiate pairing. The [tvpipe Rust library](https://docs.rs/tvpipe/0.4.1/tvpipe/) handles the protocol and saves pairings in its per-user AirArco configuration directory.
 5. Closing the popup keeps playback running. Reopen the video controls and click **Detener**, or choose **Detener vídeo** from the tray menu.
 
-Try an H.264 MP4 with AAC audio first. Direct video links must lead to playable media. Streaming-service pages, protected content and receivers that require FairPlay are unsupported. Audio-only speakers stay in the Linux audio controls. A display advertising AirPlay may still reject a connection. If the display is asleep or unreachable, wake it, confirm both devices can communicate on the local network and refresh.
+Try an H.264 MP4 with AAC audio first. Direct video links must lead to playable media. Streaming-service pages, protected content and receivers that require FairPlay are unsupported. Audio-only speakers stay in the audio controls. A display advertising AirPlay may still reject a connection. If the display is asleep or unreachable, wake it, confirm both devices can communicate on the local network and refresh.
 
 ## Windows x86-64
 
-Download [airarco-windows-x86_64.zip](https://github.com/gatonaranja-labs/airarco/releases/latest/download/airarco-windows-x86_64.zip), extract the entire folder and run `airarco.exe`. Use a Windows desktop with Direct3D, Windows PowerShell and a modern browser. For URLs and format conversion, [install FFmpeg](https://ffmpeg.org/download.html) 6 or later with FFprobe on PATH and restart AirArco. The portable Windows build supports video and its accompanying sound. System-wide audio routing, Sonos grouping and the in-app updater remain Linux features. To update Windows, quit AirArco and replace the extracted folder with the next release.
+Download [airarco-windows-x86_64.zip](https://github.com/gatonaranja-labs/airarco/releases/latest/download/airarco-windows-x86_64.zip), extract the folder and open `airarco.exe`. The published v0.3.0 binary supports video only. The Windows audio and update controls described below are in the next feature release. They require that build once.
 
-For a Windows source build use stable Rust with the x64 MSVC toolchain, Visual Studio C++ Build Tools and a Windows SDK containing `fxc.exe`. Run `cargo build --release --locked`.
+1. Click the tray icon to discover nearby speakers. For system audio, leave **Ajustes → Fuente de audio** on **Salida predeterminada**. To isolate an application, choose an existing virtual playback device and direct that application to the same device in Windows Volume Mixer. Source selection lasts for the tray session.
+2. Click a speaker or use **Varias salidas**, select speakers, then choose **Reproducir en…**. Drag the level or click the speaker symbol to mute. Closing the popup keeps audio playing. Click **Este equipo** or use **Detener audio** in the tray menu to stop capture.
+3. **Agrupación Sonos** uses one AirPlay stream and local group controls when every selected room is identified. The first selected room normally leads. Grouping may interrupt TV sound. Stopping releases rooms added by AirArco that still belong to its group. Use **Detener y separar grupo** to retry if a room was offline. Pre-existing groups and external playback queues are not recreated.
+4. For tray updates, choose **Ajustes → Instalar para este usuario** once from the portable copy. AirArco copies the executable into `%LOCALAPPDATA%\Programs\AirArco` without overwriting an existing install, then restarts in the tray. Use this installed copy or enable **Iniciar con Windows**. **Búsqueda automática** checks stable GitHub releases at startup and daily. Choose **Actualizar a v…** from Settings or the right-click menu to download, verify and restart. Stop active sessions before updating. A failed launch restores the previous executable. No administrator access or GitHub login is needed.
+
+**Audio behavior.** WASAPI shares the chosen playback mix, including notifications and any calls on that output. Only selecting a receiver starts capture. The PC can still play locally. Use a silent virtual output for remote-only listening. AirArco does not install a driver, change Windows' default device or record a microphone. **Este equipo** controls the Windows default output. Exclusive or protected audio can be unavailable. An explicitly selected device that disappears is retried for ten seconds without switching to another output.
+
+**Receivers.** Use a trusted private IPv4 network with multicast DNS and allow AirArco on the private network if Windows asks. The sender uses [cidermill-airplay 0.12.0](https://crates.io/crates/cidermill-airplay/0.12.0) (GPL-3.0-or-later) for realtime stereo ALAC. It supports AirPlay 2 receivers accepting transient sessions and legacy RAOP receivers accepting unencrypted audio. Speaker PIN, password and Home-only restrictions can prevent playback. Video pairing is separate. Independent destinations share a timeline, but latency and synchronization depend on the receiver. Sonos hardware controls use local network access on TCP 1400.
+
+For video use Direct3D, Windows PowerShell and a modern browser. For URLs and format conversion, [install FFmpeg](https://ffmpeg.org/download.html) 6 or later with FFprobe on PATH and restart AirArco. For a source build use stable Rust 1.100 or newer, x64 MSVC, Visual Studio C++ Build Tools and a Windows SDK containing `fxc.exe`. Run `cargo build --release --locked`.
+
+To remove AirArco, stop playback, disable **Iniciar con Windows**, quit the tray agent and remove its application folder. Preferences and managed group state are in `%LOCALAPPDATA%\AirArco`.
 
 ## Install
 
