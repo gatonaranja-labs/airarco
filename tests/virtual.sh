@@ -47,7 +47,8 @@ echo "Testing $expected"
 pacat -p --client-name=AirArcoTest </dev/zero & pids+=("$!")
 sleep .5
 check_route() {
-  "$exe" route "$@"
+  echo "Testing audio routing to $*"
+  "$exe" route "$@" >/dev/null
   sleep .45
   "$exe" status | jq -e --args '([.devices[]|select(.active)|.id]|sort)==($ARGS.positional|sort)' "$@"
   default=$(pactl get-default-sink)
@@ -62,11 +63,14 @@ check_route "$b" "$a"
 "$exe" status | jq -e '.mixed'
 check_route "$b"
 check_route pc
-"$exe" volume "$b" 29
-"$exe" mute "$b" true
+"$exe" volume "$b" 29 >/dev/null
+"$exe" mute "$b" true >/dev/null
 "$exe" status | jq -e --arg id "$b" '.devices[]|select(.id==$id)|.muted and .volume==29'
 if grep -q 'airarco_mix_' < <(pactl list short modules); then exit 1; fi
-if "$exe" route "$a" missing-device; then exit 1; fi
+if "$exe" route "$a" missing-device >"$root/rejected.log" 2>&1; then
+  echo "Expected routing to a missing device to fail" >&2
+  exit 1
+fi
 [[ $(pactl get-default-sink) == pc ]]
 echo "OK: discovery, single, simultaneous, stream routing, volume, mute, cleanup and disconnect."
 

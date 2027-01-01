@@ -70,8 +70,7 @@ def validate(pr, repo, actor, tag=None):
     base = git("rev-parse", "HEAD^1") if tag else pr["base"]["sha"]
     head = pr["head"]["sha"]
     require(all(re.fullmatch("[0-9a-f]{40}", rev) for rev in (head, base)), "Invalid PR commit")
-    # A synthetic merge tests the actual integration. A bot dispatch must also
-    # match the current PR head, never a branch selected by name alone.
+    # Reject stale merges if either side changed after the run started.
     require(git("rev-parse", "HEAD^1") == base and git("rev-parse", "HEAD^2") == head,
             "The PR changed or has no two-parent merge. Run CI on the latest merge.")
     for line in git("log", "--format=%H %s", f"{base}..{head}").splitlines():

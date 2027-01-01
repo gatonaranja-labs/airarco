@@ -21,16 +21,15 @@ on:
 permissions:
   contents: read
   pull-requests: write
-  actions: write
 
 jobs:
   propose:
+    name: Open the promotion or sync pull request
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Open or reuse the branch PR
-        id: proposal
         env:
           GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
           DIRECTION: ${{ inputs.direction }}
@@ -52,20 +51,8 @@ jobs:
           pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls?state=open&base=$base&head=$GITHUB_REPOSITORY_OWNER:$head" --jq '.[0].number // empty')
           if [[ -z "$pr" ]]; then
             url=$(gh pr create --repo "$GITHUB_REPOSITORY" --base "$base" --head "$head" --title "$title" \
-              --body 'Review the changes and required Linux and Windows checks before merging with a merge commit.')
+              --body 'Review the changes and select **Approve workflows to run** if prompted. Wait for both required checks to pass, then merge manually with a merge commit.')
             pr=${url##*/}
           fi
           [[ "$pr" =~ ^[1-9][0-9]*$ ]]
-          echo "Review $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/pull/$pr" >> "$GITHUB_STEP_SUMMARY"
-          echo "pr=$pr" >> "$GITHUB_OUTPUT"
-
-      - name: Start required checks on the proposed merge
-        env:
-          GH_TOKEN: ${{ github.token }}
-          HAS_CUSTOM_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN != '' }}
-          PR: ${{ steps.proposal.outputs.pr }}
-        run: |
-          author=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '.user.login')
-          if [[ "$HAS_CUSTOM_TOKEN" == false && "$author" == 'github-actions[bot]' ]]; then
-            gh workflow run review.yml --repo "$GITHUB_REPOSITORY" --ref main -f "pr=$PR"
-          fi
+          echo "Review [PR #$pr]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/pull/$pr) and select **Approve workflows to run** if prompted." >> "$GITHUB_STEP_SUMMARY"
