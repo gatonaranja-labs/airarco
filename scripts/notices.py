@@ -1,4 +1,4 @@
-"""Collect the license files supplied with locked Linux dependencies."""
+"""Collect the license files supplied with locked dependencies."""
 import json
 import sys
 from collections import defaultdict
@@ -29,7 +29,7 @@ for package in json.loads(Path(sys.argv[1]).read_text())["packages"]:
             notices[content].append(f"{crate} ({file.relative_to(base)})")
 
 with Path(sys.argv[2]).open("w") as output:
-    print("AirArco for Linux\n\nRust dependencies, including build dependencies\n", file=output)
+    print("AirArco\n\nRust dependencies, including build dependencies\n", file=output)
     print("\n".join(sorted(entries)), file=output)
     print("\nLicense and notice files supplied by the crates\n", file=output)
     for content, crates in notices.items():
