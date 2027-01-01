@@ -39,7 +39,12 @@ for size in 16 20 22 24 32 48 64; do
     cmp "$theme/${size}x$size/status/airarco-tray-$tone-panel.png" "assets/icons/tray/$tone-panel-$size.png"
   done
 done
-"$HOME/.local/bin/airarco" --version
+expected=$(jq -er '.["."]' .release-please-manifest.json)
+actual=$("$HOME/.local/bin/airarco" --version)
+if [[ $actual != "AirArco $expected" ]]; then
+  echo "Expected AirArco $expected, got $actual" >&2
+  exit 1
+fi
 echo 'OK desktop entry, icons and installed binary'
 
 # Simulate the public release endpoint. Pipe from inside the source checkout
@@ -66,7 +71,7 @@ export HOME="$root/new user" PATH="$root/tools:$PATH"
 unset GITHUB_TOKEN GH_TOKEN
 printf 'damaged' >>"$RELEASE_FIXTURE/airarco-linux-x86_64.tar.gz"
 if bash -s -- --no-deps <dist/install.sh >"$root/rejected" 2>&1; then exit 1; fi
-grep -F 'FAILED' "$root/rejected"
+grep -Fq 'FAILED' "$root/rejected"
 [[ ! -e "$HOME/.local/bin/airarco" ]]
 cp dist/airarco-linux-x86_64.tar.gz "$RELEASE_FIXTURE/"
 bash -s -- --no-deps <dist/install.sh

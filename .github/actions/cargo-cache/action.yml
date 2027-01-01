@@ -1,0 +1,27 @@
+name: Cache Rust dependencies
+description: Reuse compatible release dependencies while rebuilding AirArco from the checked-out commit.
+runs:
+  using: composite
+  steps:
+    - name: Identify the Rust toolchain and locked dependencies
+      id: inputs
+      shell: bash
+      run: python -I scripts/cargo_cache.py >> "$GITHUB_OUTPUT"
+
+    # Cargo 1.101 groups outputs by crate under build/. Older toolchains also
+    # use deps/ and .fingerprint/. Exclude the application in both layouts.
+    - name: Restore Rust dependencies and cache them on success
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        key: cargo-release-${{ runner.os }}-${{ runner.arch }}-${{ steps.inputs.outputs.digest }}-${{ hashFiles('compat/**', '.cargo/config*') }}
+        path: |
+          ~/.cargo/registry
+          ~/.cargo/git
+          target/release/build/*
+          !target/release/build/airarco
+          !target/release/build/airarco-*
+          target/release/.fingerprint/*
+          !target/release/.fingerprint/airarco-*
+          target/release/deps/*
+          !target/release/deps/airarco-*
+          !target/release/deps/libairarco-*

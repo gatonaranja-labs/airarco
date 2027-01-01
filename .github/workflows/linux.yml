@@ -6,12 +6,9 @@ on:
     types: [opened, reopened, synchronize, edited, ready_for_review]
   workflow_call:
     inputs:
-      pr:
-        type: string
-        required: false
       release_tag:
         type: string
-        required: false
+        required: true
       ref:
         type: string
         required: true
@@ -21,7 +18,7 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: airarco-ci-${{ github.event_name }}-${{ inputs.release_tag || inputs.pr || github.event.pull_request.number }}
+  group: airarco-ci-${{ inputs.release_tag || github.event.pull_request.number }}
   cancel-in-progress: ${{ !inputs.release_tag }}
 
 jobs:
@@ -33,10 +30,9 @@ jobs:
       commit: ${{ steps.policy.outputs.commit }}
     steps:
       - name: Identify the pull request and the merge to test
-        id: candidate
         env:
           GH_TOKEN: ${{ github.token }}
-          PR: ${{ inputs.pr || github.event.pull_request.number }}
+          PR: ${{ github.event.pull_request.number }}
           RELEASE_TAG: ${{ inputs.release_tag }}
           RELEASE_SHA: ${{ inputs.ref }}
         run: |
@@ -48,23 +44,16 @@ jobs:
               jq -ser --arg sha "$RELEASE_SHA" '
                 [.[][] | select(.merged_at and .base.ref == "main" and .merge_commit_sha == $sha)]
                 | select(length == 1) | .[0].number')
+          else
+            [[ "$GITHUB_EVENT_NAME" == pull_request ]]
           fi
           [[ "$PR" =~ ^[1-9][0-9]*$ ]]
           gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" > "$RUNNER_TEMP/pr.json"
-          if [[ -n $RELEASE_TAG ]]; then
-            echo "ref=$RELEASE_SHA" >> "$GITHUB_OUTPUT"
-          elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
-            [[ "$GITHUB_REF" == refs/heads/main && "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]
-            jq -e --arg sha "$RELEASE_SHA" --arg repo "$GITHUB_REPOSITORY" '
-              .state == "open" and .merge_commit_sha == $sha and .head.repo.full_name == $repo' "$RUNNER_TEMP/pr.json"
-            echo "ref=$RELEASE_SHA" >> "$GITHUB_OUTPUT"
-          else
-            echo "ref=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
-          fi
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out the merge and its full history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          ref: ${{ steps.candidate.outputs.ref }}
+          ref: ${{ inputs.ref || github.sha }}
           persist-credentials: false
       - name: Apply policy from the trusted base
         id: policy
@@ -90,6 +79,7 @@ jobs:
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
   build:
+    name: Build and test Linux
     needs: policy
     runs-on: ubuntu-22.04
     timeout-minutes: 55
@@ -98,32 +88,26 @@ jobs:
       CARGO_TERM_COLOR: always
       CARGO_BUILD_JOBS: "2"
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out the verified commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           ref: ${{ needs.policy.outputs.commit }}
           persist-credentials: false
       - name: Install Linux build requirements
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential clang pkg-config libssl-dev libfontconfig1-dev libfreetype-dev libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev desktop-file-utils shellcheck jq
+          sudo apt-get install -y --no-install-recommends build-essential clang pkg-config libssl-dev libfontconfig1-dev libfreetype-dev libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev desktop-file-utils shellcheck jq python3-tomli python-is-python3
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
           rustup default stable
-          echo "compiler=$(rustc -V | cut -d' ' -f2)" >> "$GITHUB_ENV"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target/release
-          key: linux-x64-${{ env.compiler }}-${{ hashFiles('Cargo.lock') }}-${{ needs.policy.outputs.commit }}
-          restore-keys: linux-x64-${{ env.compiler }}-${{ hashFiles('Cargo.lock') }}-
+      - name: Cache Linux dependencies
+        uses: ./.github/actions/cargo-cache
       - name: Check code and scripts
         run: |
+          python3 tests/cache.py
           cargo fmt --check
           shellcheck -S warning install.sh scripts/*.sh tests/*.sh
           cargo clippy --locked --release --all-targets --no-deps -- -D warnings
-      - name: Build and test
+      - name: Build, test and package AirArco for Linux
         run: |
           cargo build --locked --release
           cargo test --locked --release
@@ -131,14 +115,16 @@ jobs:
           cp "$(cat target/test-path)" target/video-tests
           ./scripts/package.sh
           ./tests/install.sh
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - name: Upload the Linux package, installer and checksums
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: airarco-linux-x86_64
           path: dist/
           if-no-files-found: error
           retention-days: 7
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      - name: Upload the media test executable
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: linux-video-tests
           path: target/video-tests
@@ -146,6 +132,7 @@ jobs:
           retention-days: 1
 
   audio:
+    name: Test media playback (${{ matrix.server }})
     needs: [policy, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -154,11 +141,13 @@ jobs:
       matrix:
         server: [pipewire, pulse]
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out the verified commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.policy.outputs.commit }}
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - name: Download the Linux package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: airarco-linux-x86_64
           path: dist/
@@ -167,6 +156,7 @@ jobs:
         with:
           name: linux-video-tests
           path: target/
+        name: Download the media test executable
       - name: Test the packaged executable with a private audio server
         env:
           AIRARCO_SERVER: ${{ matrix.server }}
@@ -183,6 +173,7 @@ jobs:
           fi
 
   windows:
+    name: Windows
     needs: policy
     uses: ./.github/workflows/windows.yml
     with:
