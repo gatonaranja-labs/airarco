@@ -1,26 +1,32 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 #[cfg(target_os = "linux")]
 mod audio;
+#[cfg(windows)]
+#[path = "windows_audio.rs"]
+mod audio;
 #[cfg(target_os = "linux")]
 mod brand;
 #[cfg(target_os = "linux")]
 mod config;
+mod device;
 #[cfg(target_os = "linux")]
 mod panel;
 #[cfg(target_os = "linux")]
 mod platform;
 #[cfg(target_os = "linux")]
 mod popup;
-#[cfg(target_os = "linux")]
+#[cfg(any(windows, test))]
+mod sender;
 mod sonos;
 #[cfg(target_os = "linux")]
 mod tray;
 mod ui;
-#[cfg(target_os = "linux")]
 mod update;
 mod video;
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+mod windows_capture;
 use anyhow::Result;
 #[cfg(target_os = "linux")]
 use anyhow::{Context, bail};
@@ -30,6 +36,9 @@ fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("video-list" | "cast" | "pair" | "mirror") => return video::command(&args),
+        #[cfg(windows)]
+        Some("--apply-update") => return update::apply_update(),
+        Some("--check-updates") => return update::check_cli(),
         Some("--version" | "-V") => {
             println!("AirArco {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
@@ -53,7 +62,6 @@ fn linux(args: Vec<String>) -> Result<()> {
                 None
             });
         }
-        Some("--check-updates") => return update::check_cli(),
         Some("--tray") => return tray::run(tray::Launch::Background),
         Some("--toggle") => return tray::run(tray::Launch::Toggle),
         Some("--quit") => return tray::run(tray::Launch::Quit),

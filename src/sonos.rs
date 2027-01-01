@@ -1,5 +1,5 @@
-//! Optional LAN adapter. Audio itself always goes through PipeWire.
-use crate::audio::Device;
+//! Optional LAN controller. The platform backend owns audio playback.
+use crate::device::Device;
 use anyhow::{Context, Result, bail, ensure};
 use roxmltree::Document;
 use serde::{Deserialize, Serialize};
@@ -48,7 +48,7 @@ fn field(body: &str, name: &str) -> Result<String> {
         .with_context(|| format!("Falta {name} en la respuesta de Sonos"))?
         .into())
 }
-#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Room {
     pub id: String,
     pub leader: String,
@@ -157,7 +157,11 @@ struct Record {
     joined: Vec<String>,
 }
 fn file() -> PathBuf {
-    crate::config::xdg("XDG_STATE_HOME", ".local/state").join("airarco/group.json")
+    #[cfg(target_os = "linux")]
+    let dir = crate::config::xdg("XDG_STATE_HOME", ".local/state").join("airarco");
+    #[cfg(windows)]
+    let dir = crate::audio::state_dir();
+    dir.join("group.json")
 }
 pub fn managed() -> bool {
     file().exists()
@@ -199,6 +203,7 @@ pub fn release(devices: &[Device]) -> Result<()> {
     Ok(())
 }
 pub fn validate(group: &[&Device]) -> Result<()> {
+    ensure!(!group.is_empty(), "Selecciona una sala.");
     let rooms = group
         .iter()
         .map(|d| d.room.as_ref().context("Sala sin control local"))
@@ -282,4 +287,26 @@ pub fn reconcile(devices: &[Device], default: &str) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn only_complete_compatible_groups_can_be_managed() {
+    let room = |id: &str, leader: &str, members: &[&str]| Device {
+        room: Some(Room {
+            id: id.to_owned(),
+            leader: leader.to_owned(),
+            members: members.iter().map(|s| s.to_string()).collect(),
+        }),
+        ..Device::default()
+    };
+    let a = room("A", "A", &["A"]);
+    let b = room("B", "B", &["B"]);
+    assert!(validate(&[&a, &b]).is_ok());
+    let leader = room("A", "A", &["A", "B"]);
+    let follower = room("B", "A", &["A", "B"]);
+    assert!(validate(&[&leader, &follower]).is_ok());
+    assert!(validate(&[&follower, &leader]).is_err());
+    assert!(validate(&[&leader]).is_err());
+    assert!(validate(&[&a, &Device::default()]).is_err());
+    assert!(validate(&[]).is_err());
 }
