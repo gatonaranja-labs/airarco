@@ -2,113 +2,43 @@
   <img src="assets/brand/readme.png" width="480" alt="AirArco">
 </p>
 
-# AirPlay for Linux and Windows
+# AirPlay for Windows and Linux
 
-Send desktop audio to speakers or cast a video to a display from one tray menu. AirArco is a free software project built with Rust and GPUI. The interface is in Spanish.
+AirArco sends desktop audio, local videos, direct media links and screen sharing to compatible AirPlay receivers from the system tray. It runs on **Windows x64** and **Linux x86-64**. The interface is in Spanish. AirArco is free software built with Rust and GPUI.
 
-[Install on Linux](#install) · [Get the Windows app](#windows-x86-64) · [Compatibility](#current-compatibility) · [Roadmap](#roadmap)
-
-**Development build.** This branch includes the new casting engine and unified controls. The public installer and download links fetch the [latest stable release](https://github.com/gatonaranja-labs/airarco/releases/latest). The Windows v0.3.0 package supports video only. Build this branch from source to try unreleased changes.
-
-## Features
-
-- **One device list.** Speakers, displays and local audio outputs have distinct icons. A receiver with audio and video can show both controls in one row. Right-click the tray icon for device shortcuts, grouping controls where available, and updates.
-- **Audio routing.** Adjust volume, mute individual outputs and play on multiple AirPlay receivers, including mixed brands.
-- **Casting.** Drop a video into the file prompt, browse for it, paste a direct media URL or share a screen with browser consent.
-- **Discovery and pairing.** AirArco browses AirPlay and RAOP using multicast DNS. An **Enlazar** badge identifies displays that need pairing. The PIN and password fields are masked by default.
-- **Desktop integration.** The popup closes on focus loss while the tray agent keeps playing. Translucent panels request compositor blur on compatible desktops. Updates always wait for confirmation before installation.
-
-## Cast a video
-
-1. Wake the display, enable AirPlay and connect both devices to a trusted private IPv4 network. Enable multicast DNS and allow AirArco on that network.
-2. Click the tray icon. Choose the row with a TV icon. If you see **Enlazar**, click it or choose a video action to start pairing automatically. Check the display name before entering the PIN or password in AirArco.
-3. Choose **Archivo** to drag or pick a file, **Enlace** to paste a direct HTTP or HTTPS URL, or **Duplicar** to select a tab, window or screen in your browser. For sound, leave **Compartir audio** checked and enable audio in the browser picker. If no browser audio is available, the page keeps your selection. Choose **Compartir audio del equipo** to send everything playing on the default output, including calls and notifications, or **Continuar solo con vídeo** to share silently. To share only tab audio, select that tab with audio enabled in a compatible browser.
-4. Close the popup without interrupting playback. The panel shows **Vídeo y audio** or **Solo vídeo** with elapsed time for mirrored files. Choose **Detener vídeo** in the panel or right-click menu to stop.
-
-When a paired display advertises both playback modes but rejects the direct playback request as unsupported, AirArco tries H.264 mirroring once. Cancellation, access denials and interruptions after playback starts never trigger that retry. For mirrored files, AirArco tries the default soundtrack first, then another decodable track. For best compatibility use H.264 video and stereo AAC-LC in an MP4 file.
-
-Pairing credentials from earlier releases are not imported. Expect to pair once after upgrading. Verified identities are stored per user under `$XDG_CONFIG_HOME/airarco/pairings` (default `~/.config/airarco/pairings`) or `%LOCALAPPDATA%\AirArco\pairings`. Use **Volver a enlazar** if the display forgets the sender.
-
-For direct playback the receiver gets the media URL, including its query parameters. For a local file, AirArco opens a temporary HTTP endpoint restricted to the receiver IP and the selected file. It closes when playback ends. Only share links and files you trust the receiver to access.
-
-### TV audio without a picture
-
-Open a compatible display and choose **Solo audio**. On Linux, when a paired AirPlay 2 display advertises audio but the sound server has no matching RAOP output, AirArco can stream the default playback mix directly with the display's verified identity. This includes other apps and notifications. Local playback continues. **Detener audio** ends the stream. This direct TV path is separate from the Linux combined output and does not open a screen picker. For displays already listed as audio outputs, including on Windows, the normal audio route and volume controls apply. Display discovery alone does not imply audio support.
-
-## Multiroom
-
-Use **Reproducir en ambos** or **Agrupar salidas** on Linux and **Varias salidas** on Windows. The tray menu also offers **Reproducir en todos**. A checkmark identifies active outputs and the light fill indicates volume. Click the percentage to adjust or mute an output without switching rooms. Each destination must be accessible to the platform's audio backend. Pairing or access restrictions still apply.
-
-AirArco recognizes [AirPlay group advertisements](https://github.com/lmcgartland/airplay2-rs/blob/master/AIRPLAY_2_SPEC.md) by group UUID (`gid`). If two or more outputs match unambiguously, the panel and tray offer a shortcut with the available count and the public name when available. The shortcut selects those outputs. It does not change the receiver's own groups. You can also combine independent outputs without any group metadata.
-
-PipeWire or PulseAudio creates a temporary combined output on Linux. Windows feeds the selected senders from one WASAPI stream with a common playback timeline. Different receivers can introduce different delays. **Preferir grupos nativos** can additionally manage compatible Sonos rooms. When mixing brands, select all members of an existing Sonos group. AirArco sends one stream to its verified coordinator and a separate stream to each independent destination. A partial or inconsistent group requires a refresh or a new selection.
-
-## Current compatibility
-
-| Area | Support in this branch | Limits |
-| --- | --- | --- |
-| Linux audio | PipeWire with PulseAudio compatibility or PulseAudio, RAOP, Sonos control | Requires the relevant discovery modules and network access |
-| Windows audio | WASAPI loopback, transient and paired AirPlay 2 ALAC, compatible unencrypted RAOP, Sonos control | Local playback continues. Protected or exclusive audio may be unavailable |
-| Linux desktop | X11 and Wayland, StatusNotifierItem, standalone launcher | Position and blur depend on the compositor. A tray extension may be needed on GNOME |
-| Windows desktop | x86-64, native tray menu, per-user installation and updates | Native Windows builds run in CI. Physical audio output requires device testing |
-| Direct video | Compatible AirPlay URL receivers, local files with HTTP seeking | The receiver must support the format. Subscription pages and protected streams are unsupported |
-| Mirrored media | H.264 passthrough and 44.1 kHz stereo ALAC on one clock | AAC-LC mono/stereo, supported ALAC, MP3 and PCM tracks. No HEVC conversion or FairPlay sender support |
-| Roku | Linux discovery, PIN pairing, reconnection and a five-second H.264 clip with clean tones and matching flashes confirmed on one Roku | Other models, Windows playback and long sessions need hardware testing |
-| Screen sharing | Browser capture with WebCodecs H.264 over a temporary loopback page | Browser sound or explicit desktop mix via `parec` on Linux and WASAPI on Windows. Keep the sharing tab open |
-
-**Choosing a receiver.** AirArco uses advertised capabilities, so the same controls can work with TVs, set-top boxes, speakers, soundbars and AV receivers from different brands. A TV can support video, mirroring or both. Audio-only speakers appear without video actions. An AirPlay receiver is required. Chromecast-only, Miracast-only, DLNA-only and Bluetooth-only devices do not accept an AirPlay stream.
-
-**What the tests cover.** A local software receiver checks the sender's timestamps within 5 ms at two points for both AAC and MP3 soundtracks, including the retry from direct playback. AirArco reads short single-entry MP4 edits for encoder delay. Complex edit lists can affect timing. The physical Roku result is a viewer's sync check. TV image processing, external soundbars, Wi-Fi and receiver buffering can still affect timing. A separate MP4 test checks that center-channel dialogue in a 5.1 ALAC mix reaches both stereo channels. Surround AAC requires a compatible alternate track or receiver-native playback.
-
-The sender uses [cidermill-airplay](https://crates.io/crates/cidermill-airplay/0.12.0) for protocol operations and [Symphonia](https://crates.io/crates/symphonia) for media parsing and soundtrack decoding. Normal playback needs no FFmpeg installation. The browser handles screen selection and encoding. A display appearing in discovery does not guarantee that it accepts this sender.
-
-## Roadmap
-
-- Validate stream setup, audio timing and disconnect recovery across physical Roku and other AirPlay displays.
-- Test Windows audio routing, live Sonos groups and updates on more hardware.
-- Improve format diagnostics, seeking and playback controls for compatible receivers.
-- Expand accessibility and localization in the shared tray interface.
-
-## Windows x86-64
-
-Download [airarco-windows-x86_64.zip](https://github.com/gatonaranja-labs/airarco/releases/latest/download/airarco-windows-x86_64.zip), extract the folder and open `airarco.exe`. Use the source build below for the unified controls until the next release.
-
-1. Click the tray icon to discover nearby speakers. For system audio, leave **Ajustes → Fuente de audio** on **Salida predeterminada**. To isolate an application, choose an existing virtual playback device and direct that application to the same device in Windows Volume Mixer. Source selection lasts for the tray session.
-2. Click a speaker or use **Varias salidas**, select speakers, then choose **Reproducir en…**. Click the volume percentage to reveal the slider and mute button. Closing the popup keeps audio playing. Click **Este equipo** or use **Detener audio** in the tray menu to stop capture.
-3. **Preferir grupos nativos** uses one AirPlay stream and local group controls when every selected room is identified. The first selected room normally leads. Grouping may interrupt TV sound. Stopping releases rooms added by AirArco that still belong to its group. Use **Detener y separar grupo** to retry if a room was offline. Pre-existing groups and external playback queues are not recreated.
-4. For tray updates, choose **Ajustes → Instalar para este usuario** once from the portable copy. AirArco copies the executable into `%LOCALAPPDATA%\Programs\AirArco` without overwriting an existing install, then restarts in the tray. Use this installed copy or enable **Iniciar con Windows**. **Búsqueda automática** checks stable GitHub releases at startup and daily. Choose **Actualizar a v…** from Settings or the right-click menu to download, verify and restart. Stop active sessions before updating. A failed launch restores the previous executable. No administrator access or GitHub login is needed.
-
-**Audio behavior.** WASAPI shares the chosen playback mix, including notifications and any calls on that output. Only selecting a receiver starts capture. The PC can still play locally. Use a silent virtual output for remote-only listening. AirArco does not install a driver, change Windows' default device or record a microphone. **Este equipo** controls the Windows default output. Exclusive or protected audio can be unavailable. An explicitly selected device that disappears is retried for ten seconds without switching to another output.
-
-**Receivers.** Use a trusted private IPv4 network with multicast DNS and allow AirArco on the private network if Windows asks. The sender uses [cidermill-airplay 0.12.0](https://crates.io/crates/cidermill-airplay/0.12.0) (GPL-3.0-or-later) for realtime stereo ALAC. AirPlay 2 audio uses a saved verified identity when available. Receivers advertising PIN or password protection prompt locally. A TV and speaker with the same AirPlay 2 identity can reuse one pairing. Other modern receivers must accept a transient session. Home-only devices remain restricted. Legacy receivers need unencrypted UDP with 44.1 kHz stereo ALAC. AirArco keeps separate audio and video ports and never switches to clear audio after failed authentication. Independent destinations share a timeline, but latency and synchronization depend on the receiver. Sonos hardware controls use local network access on TCP 1400.
-
-For video use Direct3D and a browser with WebCodecs for screen sharing. For a source build use stable Rust 1.100 or newer, x64 MSVC, Visual Studio C++ Build Tools and a Windows SDK containing `fxc.exe`. Run `cargo build --release --locked`.
-
-To remove AirArco, stop playback, disable **Iniciar con Windows**, quit the tray agent and remove its application folder. Preferences and managed group state are in `%LOCALAPPDATA%\AirArco`.
+[Windows setup](#windows) · [Linux setup](#linux) · [Features](#features) · [Compatibility](#current-compatibility) · [Audio](#audio-and-volume) · [Video](#cast-a-video) · [Roadmap](#roadmap)
 
 ## Install
 
+| Platform | Download | Start AirArco |
+| --- | --- | --- |
+| [Windows x64](#windows) | [Windows ZIP](https://github.com/gatonaranja-labs/airarco/releases/latest/download/airarco-windows-x86_64.zip) | Extract the folder and open `AirArco\airarco.exe` |
+| [Linux x86-64 with glibc](#linux) | [Installer](https://github.com/gatonaranja-labs/airarco/releases/latest/download/install.sh) · [Linux archive](https://github.com/gatonaranja-labs/airarco/releases/latest/download/airarco-linux-x86_64.tar.gz) | Run the installer below and open **AirArco** from the application menu |
+
+Both downloads come from the [latest stable release](https://github.com/gatonaranja-labs/airarco/releases/latest). Neither requires a GitHub account or GitHub CLI. Connect the computer and the receiver to the same trusted private IPv4 network, enable AirPlay on the receiver and allow multicast DNS.
+
+> **Which version am I using?** [v0.4.0](https://github.com/gatonaranja-labs/airarco/releases/tag/v0.4.0) includes desktop audio, Sonos grouping, video and tray updates on both platforms. That version can still play audio locally on Windows and uses separate video controls. For URL playback and conversion in v0.4.0, install FFmpeg 6+ with FFprobe on PATH. The unified list, volume gestures, direct TV audio and local playback suppression below describe **this source tree**. See [Build from source](#build-from-source) to try changes before release.
+
+### Windows
+
+1. Extract the entire ZIP into a writable folder and run `airarco.exe`. Look in the taskbar's hidden icons if AirArco is not visible. Allow access to your private network if Windows asks. The interface requires Direct3D.
+2. Open **Ajustes → Fuente de audio**. Keep **Salida predeterminada** for system audio. To share one app, select an existing virtual playback device and route the app to that device in Windows Volume Mixer. The choice lasts for the tray session.
+3. Choose **Instalar para este usuario** once for in-app updates. AirArco copies the executable to `%LOCALAPPDATA%\Programs\AirArco` and restarts without administrator access. It leaves existing installations intact. **Iniciar con Windows** is optional.
+
 ### Linux
 
-On x86-64 Linux with glibc, run this command in a terminal as your regular desktop user.
+Run this command as your regular desktop user.
 
 ```sh
 curl -fsSL https://github.com/gatonaranja-labs/airarco/releases/latest/download/install.sh | bash
 ```
 
-Open **AirArco** from the application menu or run `~/.local/bin/airarco`. The installer uses public HTTPS downloads and verifies the archive against the release’s SHA256SUMS before extracting it. No GitHub account, GitHub CLI or Rust toolchain is required for the binary install.
+Open **AirArco** from the launcher or run `~/.local/bin/airarco`. The installer verifies the release checksum, detects PipeWire or PulseAudio and offers missing packages on Arch, CachyOS, Manjaro, Debian, Ubuntu, Linux Mint and Fedora. It asks before using sudo for dependencies or Avahi. Your launcher, icons and app install per user.
+
+<details>
+<summary>Linux installer options and desktop integration</summary>
 
 To preview the installation, append `-s -- --dry-run` after `bash`. To skip system package and service changes, append `-s -- --no-deps`. You can also [download the installer or archive](https://github.com/gatonaranja-labs/airarco/releases/latest), review the script and run `bash install.sh` locally.
-
-The installer detects PipeWire or PulseAudio and proposes packages for the following desktop distributions.
-
-| Family | Package manager |
-| --- | --- |
-| Arch, CachyOS, Manjaro | pacman |
-| Debian, Ubuntu, Linux Mint | apt |
-| Fedora | dnf |
-
-If dependencies are missing or Avahi needs to start, the installer asks before using sudo. Your computer may prompt for your local administrator password. The app, launcher and icons install for your user. Your existing audio server keeps running. Some newly installed services may need a new login. The installer leaves the firewall and login preferences alone.
 
 | Option | Behavior |
 | --- | --- |
@@ -119,26 +49,6 @@ If dependencies are missing or Avahi needs to start, the installer asks before u
 | `--yes` | Accept dependency and service prompts |
 | `--debug` | Build the development profile in a source checkout |
 
-### Other Linux systems and source builds
-
-The archive targets x86-64 Linux with glibc. For other architectures, try a source build with recent stable Rust, Cargo, a native compiler, pkg-config, Clang, OpenSSL and development libraries for Wayland, X11, XCB, xkbcommon, xkbcommon-x11, Fontconfig and FreeType. On supported distributions, running the installer inside the checkout installs build dependencies, offers rustup if needed and runs `cargo build --locked --release`.
-
-On other distributions or immutable desktops, install the runtime and audio requirements using native system tools, then use `./install.sh --no-deps`. You need Bash, coreutils, a recent `pactl` with JSON support, `parec` for screen audio, Avahi, and an audio server with RAOP modules. The desktop UI uses Vulkan, Fontconfig, FreeType, XCB, xkbcommon, xkbcommon-x11 and your display server's client libraries. GLib's gdbus and libnotify provide optional desktop integration.
-
-For video, use xdg-utils to open the browser and a desktop portal for the file picker. You can also drag a file into the prompt. Avahi provides an additional discovery path on Linux.
-
-## Linux updates
-
-Starting with **v0.2.0**, AirArco checks GitHub for a newer stable release about 10 seconds after launch and every 24 hours while running. If a check fails, it retries in an hour. When a release is available, AirArco shows its version in the tray menu and sends a desktop notification once per version where supported.
-
-- Select **Actualizar a v…** in the tray menu or **Ajustes** to download, verify and restart AirArco. Installation always waits for your click.
-- In **Ajustes**, turn off **Búsqueda automática** to stop scheduled checks. You can still use **Buscar actualizaciones** or **Volver a buscar** at any time. The command `airarco --check-updates` only reports the available version.
-- If you're on v0.1.x, use the [installation command](#install) once to get the updater. Future updates require no installer, sudo or GitHub credentials.
-
-In-app installation is for the user-owned executable at `~/.local/bin/airarco` on x86-64 Linux with glibc. Other installations show availability and leave upgrades to your package manager or build process. AirArco checks the archive against the SHA-256 digest from GitHub and tests the executable's version before replacing it atomically. It keeps the previous binary at `~/.local/bin/.airarco-previous` and restores it if launching the new executable fails. Updating leaves the audio server, system packages and preferences in place.
-
-## Linux audio controls
-
 - Start **AirArco** from your application launcher. Drag the title to move a standalone panel. Escape goes back or closes it. Closing the panel leaves the audio agent running.
 - Click the tray icon to toggle the popup. The popup closes when it loses focus. Hosts that present a menu on left click offer **Abrir AirArco**. Select **Salir de AirArco** in settings or the tray menu to stop the agent.
 - If your desktop has no tray, bind `~/.local/bin/airarco --toggle` to any shortcut or panel button. The launcher also provides toggle and quit actions where supported. On GNOME, [AppIndicator and KStatusNotifierItem Support](https://extensions.gnome.org/extension/615/appindicator-support/) is an optional way to add the icon.
@@ -148,8 +58,6 @@ The tray uses the unboxed AirArco symbol in seven sizes. Set `AIRARCO_PANEL=ligh
 
 AirArco uses StatusNotifierItem over D-Bus when available. X11 requests placement at the tray click when the host supplies coordinates. On Wayland only compositors exposing compatible placement protocols, such as Plasma, can anchor this panel directly to the icon. Other compositors choose the position. You can move the panel by dragging its title where the window manager permits. The glass panel takes its tint from the desktop. The blur depends on compositor support and desktop effects settings. File, URL and credential prompts draw their own window controls.
 
-## Linux audio and discovery
-
 Use one of these audio setups with Avahi running and the receivers on the same network.
 
 - **PipeWire** with its PulseAudio compatibility server, session manager, RAOP discovery and sink modules, and command line tools including `pactl`, `pw-dump` and `pw-config`.
@@ -157,13 +65,124 @@ Use one of these audio setups with Avahi running and the receivers on the same n
 
 AirArco detects the running server. It tries to load RAOP discovery when the server, modules and Avahi are ready. On PipeWire it can add a user drop-in at `~/.config/pipewire/pipewire.conf.d/85-airarco.conf` if needed. With native PulseAudio it loads discovery for the current audio session. Use the settings button to check missing components. Package commands for Arch derivatives, Debian/Ubuntu and Fedora are suggestions for review. The running app never uses sudo or edits firewall rules. UFW diagnostics are optional and depend on readable kernel logs.
 
-**Playback** — Pick an output by name, drag its slider or click its speaker to mute. Use **Reproducir en ambos** for two receivers or **Agrupar salidas** to choose a subset. Start playback in your usual application. AirArco switches the default output and moves ordinary playback streams from the previous default. Applications pinned to other devices may require manual routing. Use **Este equipo** for local playback.
+</details>
 
-**Multiple receivers** — AirArco creates a temporary combined output. Synchronization depends on the audio server, receivers and network. When all selected destinations can be identified as locally controllable Sonos rooms, **Preferir grupos nativos** can use native grouping instead. This needs network metadata that is typically available with PipeWire. The agent checks the group when streaming starts. Grouping can interrupt TV audio. **Separar grupo** removes rooms that AirArco added if they still have the same coordinator. It cannot restore external sources or music queues.
+## Features
 
-**Scope** — AirArco controls audio receivers that the selected RAOP backend can open. The RAOP audio path has separate compatibility limits. Pairing a display for video does not enable audio pairing for an unsupported speaker.
+- Open a single list of speakers, TVs and local outputs. Pair a display with a PIN or password from the tray.
+- Listen on one receiver, combine compatible rooms across brands or choose a group already advertised on the network.
+- Send a local file, paste a direct video link or share a tab, window or screen with explicit audio consent.
+- Review available updates in the tray and choose when to install them.
 
-## Commands and tests
+## Current compatibility
+
+| Feature | Windows x64 | Linux x86-64 |
+| --- | --- | --- |
+| System tray | Native tray, per-user install and optional login startup | StatusNotifierItem on Wayland and X11, standalone launcher and `--toggle` shortcut |
+| Desktop audio | WASAPI loopback of the default or selected playback device | PipeWire with PulseAudio compatibility or native PulseAudio, with RAOP support |
+| TV audio without video | Compatible AirPlay audio endpoints use the speaker path | RAOP outputs or direct audio to a paired AirPlay 2 display with audio support |
+| Volume and mute | Per-stream gain or supported room controls | Sound server volume or supported room controls |
+| Multiple rooms | One capture clock feeds multiple compatible receivers | Temporary combined output for compatible RAOP receivers |
+| Native groups | Compatible Sonos rooms on the local network | Compatible Sonos rooms when the audio server exposes their network identity |
+| Video and pairing | Local files, direct URLs, PIN or password, H.264 mirroring | Same features, with a portal or drag and drop for files |
+| Screen sharing | WebCodecs browser, optional tab sound or default WASAPI mix | WebCodecs browser, optional tab sound or desktop mix via `parec` |
+| Updates | Installed per-user copy, ZIP verification and restart | User installation in `~/.local/bin`, archive verification and restart |
+| Validation | Native MSVC build, tests, executable smoke test and packaging in CI. Physical playback still needs verification | Automated audio and desktop tests. One physical Roku confirmed a short H.264 clip with matching tones and flashes |
+
+**Choosing a receiver.** AirArco uses advertised capabilities, so the same controls can work with TVs, set-top boxes, speakers, soundbars and AV receivers from different brands. A TV can support video, mirroring or both. Audio-only speakers appear without video actions. An AirPlay receiver is required. Chromecast-only, Miracast-only, DLNA-only and Bluetooth-only devices do not accept an AirPlay stream.
+
+**Receiver requirements.** AirPlay 2 audio on Windows uses a verified identity when available. Other modern receivers must accept a transient session. A TV and speaker with the same identity can share a pairing. Legacy Windows audio needs unencrypted UDP with 44.1 kHz stereo ALAC. Authentication failures never trigger a switch to clear audio. Linux RAOP support depends on the installed sound server. Home-only restrictions still apply.
+
+## Audio and volume
+
+1. Click the tray icon. Choose a speaker or the name of an audio-capable TV. Choose **Enlazar** if prompted. The right-click menu also lists devices and actions.
+2. Play audio in your usual app. A spinner shows a pending connection. A check identifies the active output. Drag horizontally on an adjustable row to change the level. The fill and percentage follow the gesture. Click the check to mute and the muted speaker to restore sound.
+3. When **Volumen en la TV** appears, use the TV remote. AirArco hides the slider when it cannot confirm volume control for that display. **Sin multiroom** identifies a direct TV stream that cannot join a group.
+4. Close the panel to keep listening. Choose **Este equipo** to return to local playback or **Detener audio** to end a direct session.
+
+### Where the sound goes
+
+- **Windows** captures the chosen playback mix through WASAPI and temporarily mutes that endpoint. On normal stop it restores a mute it applied, preserving an existing mute. It leaves the system default and volume level in place. Some drivers also silence loopback when muted. Test the selected output if the receiver is silent. Protected or exclusive audio may be unavailable. A disconnected fixed source is retried for ten seconds without switching to another device.
+- **Linux** moves ordinary playback streams from the previous default to the selected output. For a paired AirPlay 2 TV without a matching RAOP output, **Solo audio** uses a temporary silent output and sends its monitor to the TV. Stopping restores the previous output unless you chose another one. Apps pinned to a different output, calls and audio filters may use separate routing.
+- Only start desktop audio when you intend to share the mix, including other apps and notifications on that output. AirArco uses playback devices and never selects a microphone.
+
+## Multiroom
+
+| Windows | Linux |
+| --- | --- |
+| Select **Varias salidas**, choose receivers and click **Reproducir en…**. | Select **Reproducir en 2 salidas** for two receivers or **Agrupar salidas** to choose a subset. |
+
+You can combine different brands that expose compatible audio endpoints. The tray also offers **Reproducir en todos** when available. Direct TV sessions without a groupable output stay separate. Latency varies by receiver, audio server and network.
+
+AirArco recognizes [AirPlay group advertisements](https://github.com/lmcgartland/airplay2-rs/blob/master/AIRPLAY_2_SPEC.md) by group UUID (`gid`). If two or more outputs match unambiguously, the panel and tray offer a shortcut with the available count and the public name when available. The shortcut selects those outputs. It does not change the receiver's own groups. You can also combine independent outputs without any group metadata.
+
+**Preferir grupos nativos** can control compatible Sonos rooms via local TCP port 1400. Grouping can interrupt TV sound. When mixing brands, select all members of an existing group. AirArco sends one stream to its verified coordinator and one to each independent destination. Use **Separar grupo** on Linux or **Detener y separar grupo** on Windows to release rooms that AirArco added and that still have the same coordinator. External playback queues and previous sources cannot be recreated.
+
+## Cast a video
+
+1. Open the tray panel and choose **Vídeo** next to the TV or open the display row. Check the display name before entering a PIN or password. AirArco can prompt when you choose an action.
+2. Choose **Archivo** to drop or browse for a local file, **Enlace** for a direct HTTP or HTTPS media URL, or **Duplicar** to choose a tab, window or screen in the browser. Keep the sharing page open. A browser that can encode H.264 with WebCodecs is required for screen sharing.
+3. With **Compartir audio** checked, enable tab sound in the picker. If the browser cannot provide sound or confirm that local playback is muted, the selection stays open. Choose **Compartir audio del equipo** to send the default output, including other apps and notifications, or **Continuar solo con vídeo** to share silently.
+4. The panel shows **Vídeo y audio** or **Solo vídeo** for mirrored files. Use **Detener vídeo** in the panel or tray menu to stop.
+
+When a paired display advertises both playback modes but rejects the direct playback request as unsupported, AirArco tries H.264 mirroring once. Cancellation, access denials and interruptions after playback starts never trigger that retry. For mirrored files, AirArco tries the default soundtrack first, then another decodable track. For best compatibility use H.264 video and stereo AAC-LC in an MP4 file.
+
+Pairing credentials from earlier releases are not imported. Expect to pair once after upgrading. Verified identities are stored per user under `$XDG_CONFIG_HOME/airarco/pairings` (default `~/.config/airarco/pairings`) or `%LOCALAPPDATA%\AirArco\pairings`. Use **Volver a enlazar** if the display forgets the sender.
+
+For direct playback the receiver gets the media URL, including its query parameters. For a local file, AirArco opens a temporary HTTP endpoint restricted to the receiver IP and the selected file. It closes when playback ends. Only share links and files you trust the receiver to access.
+
+<details>
+<summary>Formats, synchronization and test coverage</summary>
+
+Direct playback depends on the receiver. For mirrored media, the sender passes through H.264 and sends 44.1 kHz stereo ALAC on a shared clock. It decodes supported AAC-LC mono or stereo, ALAC, MP3 and PCM soundtracks. HEVC conversion, streaming service pages and protected content requiring FairPlay are unsupported.
+
+**What the tests cover.** A local software receiver checks the sender's timestamps within 5 ms at two points for both AAC and MP3 soundtracks, including the retry from direct playback. AirArco reads short single-entry MP4 edits for encoder delay. Complex edit lists can affect timing. The physical Roku result is a viewer's sync check. TV image processing, external soundbars, Wi-Fi and receiver buffering can still affect timing. A separate MP4 test checks that center-channel dialogue in a 5.1 ALAC mix reaches both stereo channels. Surround AAC requires a compatible alternate track or receiver-native playback.
+
+The sender uses [cidermill-airplay](https://crates.io/crates/cidermill-airplay/0.12.0) for protocol operations and [Symphonia](https://crates.io/crates/symphonia) for media parsing and soundtrack decoding. Normal playback needs no FFmpeg installation. The browser handles screen selection and encoding. A display appearing in discovery does not guarantee that it accepts this sender.
+
+</details>
+
+## Updates
+
+On either platform, **Búsqueda automática** checks for stable GitHub releases after startup and daily. **Buscar actualizaciones** runs a manual check. Stop active streams and choose **Actualizar a v…** in the tray menu or settings to download, verify and restart. Installation requires your confirmation. If the replacement fails to launch, AirArco restores the previous executable.
+
+- **Windows** requires the installed user copy for updates. Reopen that copy after installation.
+- **Linux** requires the user-owned executable at `~/.local/bin/airarco` on x86-64 glibc. Other installations can check availability. Use the original package manager or build process to upgrade those. A backup is kept at `~/.local/bin/.airarco-previous`.
+
+## Roadmap
+
+- Validate stream setup, audio timing and disconnect recovery across physical Roku and other AirPlay displays.
+- Test Windows audio routing, live Sonos groups and updates on more hardware.
+- Improve format diagnostics, seeking and playback controls for compatible receivers.
+- Expand accessibility and localization in the shared tray interface.
+
+## Build from source
+
+Use the same checkout on both platforms. Keep the lockfile and run the commands from the repository root.
+
+### Windows build
+
+Use stable Rust for `x86_64-pc-windows-msvc`, Visual Studio C++ Build Tools and a Windows SDK containing `fxc.exe`. In a Developer PowerShell session, set `GPUI_FXC_PATH` if the shader compiler is outside PATH.
+
+```powershell
+$env:GPUI_FXC_PATH = (Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\fxc.exe" | Sort-Object FullName -Descending | Select-Object -First 1).FullName
+cargo build --release --locked
+cargo test --release --locked
+python -X utf8 tests/windows.py
+.\target\release\airarco.exe
+```
+
+The Python 3.11+ smoke test checks the Windows application manifest and executable version. [Windows CI](.github/workflows/windows.yml) also creates the ZIP and SHA-256 checksum.
+
+### Linux build
+
+For a Linux source build, use recent stable Rust, Cargo, a native compiler, pkg-config, Clang, OpenSSL and development libraries for Wayland, X11, XCB, xkbcommon, xkbcommon-x11, Fontconfig and FreeType. On supported distributions, running the installer inside the checkout installs build dependencies, offers rustup if needed and runs `cargo build --locked --release`.
+
+On other distributions or immutable desktops, install the runtime and audio requirements using native system tools, then use `./install.sh --no-deps`. You need Bash, coreutils, a recent `pactl` with JSON support, `parec` and `module-null-sink` for desktop audio to a display, Avahi, and an audio server with RAOP modules. The desktop UI uses Vulkan, Fontconfig, FreeType, XCB, xkbcommon, xkbcommon-x11 and your display server's client libraries. GLib's gdbus and libnotify provide optional desktop integration.
+
+For video, use xdg-utils to open the browser and a desktop portal for the file picker. You can also drag a file into the prompt. Avahi provides an additional discovery path on Linux.
+
+### Linux commands and tests
 
 On Linux, run `airarco video-list` to list video receivers. Use the exact display name, quoted if it contains spaces.
 
@@ -195,9 +214,11 @@ The `compat/xattr` adapter lets GPUI's archive dependency call xattr 1.x on Linu
 
 See [Git Flow and releases](CONTRIBUTING.md) for branch conventions, packaging and GitHub Actions.
 
-## Remove on Linux
+## Uninstall
 
-Separate managed groups, select a local output, disable **Abrir al iniciar sesión** and quit. Remove `~/.local/bin/airarco` and, if present, `~/.local/bin/.airarco-previous`. Under your XDG data directory (usually `~/.local/share`), remove `applications/airarco.desktop` and the AirArco launcher and tray icons under `icons/hicolor/`. Remove `doc/airarco/` from the same data directory if installed. Preferences and group state live under the XDG config and state directories in `airarco/`. Remove the PipeWire drop-in only if AirArco created it and you want to stop discovery next session.
+**On Windows**, stop playback, disable **Iniciar con Windows**, quit the tray agent and remove the app folder. Preferences, pairing files and managed group state live in `%LOCALAPPDATA%\AirArco`.
+
+**On Linux**, separate managed groups, select a local output, disable **Abrir al iniciar sesión** and quit. Remove `~/.local/bin/airarco` and, if present, `~/.local/bin/.airarco-previous`. Under your XDG data directory (usually `~/.local/share`), remove `applications/airarco.desktop` and the AirArco launcher and tray icons under `icons/hicolor/`. Remove `doc/airarco/` from the same data directory if installed. Preferences and group state live under the XDG config and state directories in `airarco/`. Remove the PipeWire drop-in only if AirArco created it and you want to stop discovery next session.
 
 ## License
 
