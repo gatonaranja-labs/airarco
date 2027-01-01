@@ -1,12 +1,14 @@
 [package]
 name = "airarco"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "AirPlay audio controls for Linux desktops"
 repository = "https://github.com/gatonaranja-labs/airarco"
 
 [dependencies]
 anyhow = "1"
+tvpipe = { version = "=0.4.1", default-features = false, features = ["airplay", "ffmpeg", "share"] }
+url = "2"
 flate2 = "1"
 semver = "1"
 sha2 = "0.10"
