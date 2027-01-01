@@ -47,7 +47,10 @@ pub fn cast(
         ctl.progress("Preparando vídeo…");
         let movie = Movie::open(source)?;
         if !ctl.cancelled() {
-            movie.send(ctl, channel, display.endpoint)?;
+            let advance = ctl
+                .trial_advance
+                .or_else(|| super::calibration::saved(&display.id));
+            movie.send(ctl, channel, display.endpoint, advance)?;
         }
     }
     Ok(())

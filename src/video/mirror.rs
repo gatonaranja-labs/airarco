@@ -201,6 +201,7 @@ pub struct Mirror {
     clock: Instant,
     feedback: Instant,
     last_frame: Instant,
+    pub(super) output_latency: Option<Duration>,
 }
 
 impl Mirror {
@@ -239,9 +240,10 @@ impl Mirror {
         let events = events.map(Events::start);
         start_clock(&timing, peer.ip(), setup.timing_port)?;
         let info = channel.connection().info_request();
-        channel
+        let reply = channel
             .request(info)
             .context("No se pudo leer la información de la pantalla.")?;
+        let output_latency = super::calibration::reported(&reply.body);
         let clock = Instant::now();
         let sound = if audio {
             Some(
@@ -270,6 +272,7 @@ impl Mirror {
             clock,
             feedback: clock,
             last_frame: clock,
+            output_latency,
         })
     }
     pub fn tick(&mut self) -> Result<()> {

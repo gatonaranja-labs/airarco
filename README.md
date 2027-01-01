@@ -131,12 +131,24 @@ Pairing credentials from earlier releases are not imported. Expect to pair once 
 
 For direct playback the receiver gets the media URL, including its query parameters. For a local file, AirArco opens a temporary HTTP endpoint restricted to the receiver IP and the selected file. It closes when playback ends. Only share links and files you trust the receiver to access.
 
+### Adjust video sync for one display
+
+When AirArco sends the picture and soundtrack itself, it can estimate an audio advance from the display's reported realtime output latency. It ignores missing, conflicting or out-of-range hints and keeps the original timing. This estimate cannot measure the delay between the TV's screen and speakers.
+
+If audio arrives late, try a temporary advance with a familiar clip. Use the display's name from the tray. On Windows, replace `airarco` with `.\airarco.exe` in the app's directory.
+
+```sh
+airarco cast "Living Room" ./movie.mp4 --audio-advance-ms 120
+```
+
+To reuse a confirmed setting for files and links from the tray, run `airarco sync "Living Room" 120`. AirArco saves the value (0–250 ms) locally for that receiver. Use `airarco sync "Living Room"` to check it, `0` to disable compensation or `airarco sync "Living Room" auto` to remove the override. Screen sharing, audio-only sessions and videos decoded directly by the TV keep their own timing.
+
 <details>
 <summary>Formats, synchronization and test coverage</summary>
 
 Direct playback depends on the receiver. For mirrored media, the sender passes through H.264 and sends 44.1 kHz stereo ALAC on a shared clock. It decodes supported AAC-LC mono or stereo, ALAC, MP3 and PCM soundtracks. HEVC conversion, streaming service pages and protected content requiring FairPlay are unsupported.
 
-**What the tests cover.** A local software receiver checks the sender's timestamps within 5 ms at two points for both AAC and MP3 soundtracks, including the retry from direct playback. AirArco reads short single-entry MP4 edits for encoder delay. Complex edit lists can affect timing. The physical Roku result is a viewer's sync check. TV image processing, external soundbars, Wi-Fi and receiver buffering can still affect timing. A separate MP4 test checks that center-channel dialogue in a 5.1 ALAC mix reaches both stereo channels. Surround AAC requires a compatible alternate track or receiver-native playback.
+**What the tests cover.** A local software receiver checks the sender's timestamps within 5 ms at two points for both AAC and MP3 soundtracks, including the retry from direct playback. It also checks a 120 ms correction with the same AAC clip from a local file and a loopback HTTP URL. AirArco reads short single-entry MP4 edits for encoder delay. Complex edit lists can affect timing. The physical Roku result is a viewer's sync check. TV image processing, external soundbars, Wi-Fi and receiver buffering can still affect timing. A separate MP4 test checks that center-channel dialogue in a 5.1 ALAC mix reaches both stereo channels. Surround AAC requires a compatible alternate track or receiver-native playback.
 
 The sender uses [cidermill-airplay](https://crates.io/crates/cidermill-airplay/0.12.0) for protocol operations and [Symphonia](https://crates.io/crates/symphonia) for media parsing and soundtrack decoding. Normal playback needs no FFmpeg installation. The browser handles screen selection and encoding. A display appearing in discovery does not guarantee that it accepts this sender.
 

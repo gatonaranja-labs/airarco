@@ -38,7 +38,7 @@ fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("--prompt") => return video::prompt::run(),
-        Some("video-list" | "cast" | "pair" | "mirror") => return video::command(&args),
+        Some("video-list" | "cast" | "pair" | "mirror" | "sync") => return video::command(&args),
         #[cfg(windows)]
         Some("--apply-update") => return update::apply_update(),
         Some("--check-updates") => return update::check_cli(),

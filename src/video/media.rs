@@ -7,6 +7,7 @@ use cidermill_airplay::{
     mirror::{AvcConfig, MAX_FRAME_BYTES, avc::split_avcc},
 };
 use std::{
+    collections::VecDeque,
     fs::File,
     io::{self, Read, Seek, SeekFrom},
     net::SocketAddr,
@@ -368,13 +369,30 @@ impl Movie {
         ctl: &Controller,
         channel: ControlChannel,
         peer: SocketAddr,
+        advance: Option<Duration>,
     ) -> Result<()> {
         let mut mirror = Mirror::open(channel, peer, self.sound.is_some())?;
+        let delay = if self.sound.is_some() {
+            advance.or(mirror.output_latency).unwrap_or_default()
+        } else {
+            Duration::ZERO
+        };
+        if ctl.trial_advance.is_some() {
+            eprintln!(
+                "Ajuste de prueba {} ms · Latencia indicada por el receptor {}",
+                delay.as_millis(),
+                mirror.output_latency.map_or_else(
+                    || "sin datos".to_owned(),
+                    |t| format!("{} ms", t.as_millis())
+                )
+            );
+        }
+        let mut timeline = TimedFrames::new(delay);
         let mut start = None;
         let mut frames = 0;
         let mut last_second = None;
         while !ctl.cancelled() {
-            let Some((time, frame)) = self.next()? else {
+            let Some((time, frame)) = timeline.next(|| self.next())? else {
                 break;
             };
             let (offset, clock, origin) =
@@ -399,7 +417,7 @@ impl Movie {
             match frame {
                 Frame::Video(data) => {
                     mirror.picture(&data, origin.wrapping_add(elapsed))?;
-                    let sec = elapsed.as_secs();
+                    let sec = elapsed.saturating_sub(delay).as_secs();
                     if last_second.is_none_or(|t| sec > t) {
                         let tracks = if self.sound.is_some() {
                             "Vídeo y audio"
@@ -427,9 +445,83 @@ impl Movie {
         Ok(())
     }
 }
+// Hold compressed pictures while the corresponding audio travels first.
+// Shift both the send time and the presentation timestamp. Do not discard
+// samples or change the playback rate. Keep H.264 decode order intact.
+struct TimedFrames {
+    delay: Duration,
+    video: VecDeque<(Duration, Vec<u8>)>,
+    queued: usize,
+    input: Option<(Duration, Frame)>,
+    eof: bool,
+}
+
+impl TimedFrames {
+    fn new(delay: Duration) -> Self {
+        Self {
+            delay,
+            video: VecDeque::new(),
+            queued: 0,
+            input: None,
+            eof: false,
+        }
+    }
+    fn next(
+        &mut self,
+        mut read: impl FnMut() -> Result<Option<(Duration, Frame)>>,
+    ) -> Result<Option<(Duration, Frame)>> {
+        if self.delay.is_zero() {
+            return read();
+        }
+        loop {
+            if !self.eof && self.input.is_none() {
+                self.input = read()?;
+                self.eof = self.input.is_none();
+            }
+            if let Some((time, _)) = self.video.front()
+                && (self.input.as_ref().is_none_or(|(t, _)| t >= time)
+                    || self.queued >= 16 * 1024 * 1024
+                    || self.video.len() >= 64)
+            {
+                let (t, picture) = self.video.pop_front().unwrap();
+                self.queued -= picture.len();
+                return Ok(Some((t, Frame::Video(picture))));
+            }
+            match self.input.take() {
+                Some((t, Frame::Video(data))) => {
+                    self.queued += data.len();
+                    self.video.push_back((t + self.delay, data));
+                }
+                item => return Ok(item),
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn calibration_advances_audio_and_preserves_video_order_and_tail() {
+        let ms = Duration::from_millis;
+        let mut queue = TimedFrames::new(ms(120));
+        let mut frames = [
+            (ms(0), Frame::Video(vec![1])),
+            (ms(0), Frame::Audio(vec![2, 2])),
+            (ms(33), Frame::Video(vec![3])),
+            (ms(130), Frame::Audio(vec![4, 4])),
+        ]
+        .into_iter();
+        let mut out = Vec::new();
+        while let Some((time, frame)) = queue.next(|| Ok(frames.next())).unwrap() {
+            let id = match frame {
+                Frame::Audio(pcm) => pcm[0] as u8,
+                Frame::Video(data) => data[0],
+            };
+            out.push((time.as_millis(), id));
+        }
+        assert_eq!(out, [(0, 2), (120, 1), (130, 4), (153, 3)]);
+    }
     #[test]
     fn resamples_across_packet_boundaries() {
         let mut converter = Stereo::default();

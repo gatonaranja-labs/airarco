@@ -2,6 +2,7 @@
 //! and the sender, so dismissing a popup never interrupts playback.
 #[cfg(target_os = "linux")]
 mod avahi;
+mod calibration;
 mod dialogs;
 mod edits;
 mod http;
@@ -454,6 +455,7 @@ pub struct Controller {
     cancel: Arc<AtomicBool>,
     send: Arc<Update>,
     job: Arc<Mutex<Option<thread::JoinHandle<()>>>>,
+    trial_advance: Option<Duration>,
 }
 
 impl Controller {
@@ -463,6 +465,7 @@ impl Controller {
             cancel: Default::default(),
             send: Arc::new(send),
             job: Default::default(),
+            trial_advance: None,
         }
     }
 
@@ -739,7 +742,18 @@ pub fn command(args: &[String]) -> Result<()> {
         .iter()
         .find(|d| &d.name == name && !d.restricted)
         .context("Pantalla no disponible.")?;
-    let ctl = Controller::new(|v| eprintln!("{}", v.status));
+    if args[0] == "sync" {
+        ensure!(args.len() <= 3, "Usa sync \"Pantalla\" [auto|0..250].");
+        return calibration::configure(device, args.get(2).map(String::as_str));
+    }
+    let mut ctl = Controller::new(|v| eprintln!("{}", v.status));
+    if args[0] == "cast" && args.len() > 3 {
+        ensure!(
+            args.len() == 5 && args[3] == "--audio-advance-ms",
+            "Usa --audio-advance-ms seguido de 0 a 250."
+        );
+        ctl.trial_advance = Some(calibration::parse(&args[4])?);
+    }
     let (mode, input) = match args[0].as_str() {
         "pair" => (Mode::Pair, None),
         "mirror" => (Mode::Mirror, None),

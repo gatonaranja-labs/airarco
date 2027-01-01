@@ -156,7 +156,12 @@ fn receive_sound(
     Ok(pulses)
 }
 
-fn receiver(listener: TcpListener, stop: Arc<AtomicBool>, expected: Vec<u8>) -> Result<()> {
+fn receiver(
+    listener: TcpListener,
+    stop: Arc<AtomicBool>,
+    expected: Vec<u8>,
+    expected_advance: Duration,
+) -> Result<()> {
     let addr = listener.local_addr()?;
     let identity = ReceiverIdentity::generate("AirArco loopback", &mut OsRng);
     let config = ReceiverConfig::builder(identity, addr.port())
@@ -267,9 +272,10 @@ fn receiver(listener: TcpListener, stop: Arc<AtomicBool>, expected: Vec<u8>) -> 
                                 .unwrap()?;
                             for (index, pulse) in pulses.iter().enumerate() {
                                 // The middle of each 100 ms tone is 50 ms after the corresponding frame.
-                                let difference =
-                                    pulse.secs_f64_since(video[12 + index * 24]) - 0.05;
-                                eprintln!("pulse {index} AV difference {difference:.5} s");
+                                let difference = pulse.secs_f64_since(video[12 + index * 24])
+                                    - 0.05
+                                    + expected_advance.as_secs_f64();
+                                eprintln!("pulse {index} AV timing error {difference:.5} s");
                                 ensure!(
                                     difference.abs() < 0.005,
                                     "audio/video mismatch {difference} s"
@@ -291,13 +297,18 @@ fn receiver(listener: TcpListener, stop: Arc<AtomicBool>, expected: Vec<u8>) -> 
 #[ignore = "uses the local media fixture from tests/video.sh"]
 fn pair_play_stop_and_reconnect_to_stream_video_and_audio() -> Result<()> {
     for key in ["AIRARCO_VIDEO_FILE", "AIRARCO_MP3"] {
-        verify_playback(PathBuf::from(std::env::var_os(key).unwrap())).context(key)?;
+        let path = PathBuf::from(std::env::var_os(key).unwrap());
+        verify_playback(&path, file_input(&path)?, Duration::ZERO).context(key)?;
     }
-    Ok(())
+    let path = PathBuf::from(std::env::var_os("AIRARCO_VIDEO_FILE").unwrap());
+    let advance = Duration::from_millis(120);
+    verify_playback(&path, file_input(&path)?, advance).context("calibrated file")?;
+    let url = url_input(&std::env::var("AIRARCO_VIDEO_URL")?)?;
+    verify_playback(&path, url, advance).context("calibrated URL")
 }
 
-fn verify_playback(path: PathBuf) -> Result<()> {
-    let expected = std::fs::read(&path)?;
+fn verify_playback(path: &Path, source: Input, advance: Duration) -> Result<()> {
+    let expected = std::fs::read(path)?;
     let listener = TcpListener::bind(LOCAL)?;
     let endpoint = listener.local_addr()?;
     let d = Display {
@@ -318,7 +329,7 @@ fn verify_playback(path: PathBuf) -> Result<()> {
     let key = tmp.path().join("receiver");
     let ctl = Controller::new(|_| {});
     let cancel = ctl.cancel.clone();
-    let peer = thread::spawn(move || receiver(listener, cancel, expected));
+    let peer = thread::spawn(move || receiver(listener, cancel, expected, advance));
     let result = (|| -> Result<()> {
         let channel = pairing::authorized(&d, &key, false, || Ok(Some("1234".into())))?.unwrap();
         ensure!(channel.is_encrypted());
@@ -327,7 +338,7 @@ fn verify_playback(path: PathBuf) -> Result<()> {
             use std::os::unix::fs::PermissionsExt;
             ensure!(key.metadata()?.permissions().mode() & 0o077 == 0);
         }
-        playback::cast(&ctl, &d, channel, file_input(&path)?, || {
+        playback::cast(&ctl, &d, channel, file_input(path)?, || {
             bail!("unexpected retry")
         })?;
         ensure!(ctl.cancelled());
@@ -341,13 +352,9 @@ fn verify_playback(path: PathBuf) -> Result<()> {
             audio.push(&[17; 114])?;
             audio.push(&[17; crate::sender::SAMPLES - 114])?;
         }
-        playback::cast(
-            &Controller::new(|_| {}),
-            &d,
-            reconnect()?,
-            file_input(&path)?,
-            reconnect,
-        )
+        let mut playback = Controller::new(|_| {});
+        playback.trial_advance = Some(advance);
+        playback::cast(&playback, &d, reconnect()?, source, reconnect)
     })();
     let received = peer.join().unwrap();
     if result.is_err() {
