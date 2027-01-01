@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.0](https://github.com/gatonaranja-labs/airarco/compare/v0.3.0...v0.4.0) (2027-01-01)
+
+
+### Features
+
+* **windows:** add system audio, Sonos grouping and tray updates with reviewed releases ([#1](https://github.com/gatonaranja-labs/airarco/issues/1)) ([3d7f7f2](https://github.com/gatonaranja-labs/airarco/commit/3d7f7f2b1cad5f6286f62df0945e2e63fed37ffe))
+* **windows:** stream desktop audio, group Sonos rooms and update from the tray ([9acb520](https://github.com/gatonaranja-labs/airarco/commit/9acb520e9a5206fb6daa627e96aaeb3036bd2b32))
+
 ## [0.3.0](https://github.com/gatonaranja-labs/airarco/compare/v0.2.0...v0.3.0)
 
 * Cast local video and direct HTTP or HTTPS media from Linux and Windows.
