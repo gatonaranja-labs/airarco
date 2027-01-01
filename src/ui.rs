@@ -300,3 +300,33 @@ pub fn controls(view: &View, send: impl Fn(Request) + Clone + 'static) -> Div {
     }
     body
 }
+
+pub fn switch(label: &'static str, checked: bool) -> Stateful<Div> {
+    row()
+        .id(label)
+        .h(px(36.))
+        .px(px(3.))
+        .justify_between()
+        .cursor_pointer()
+        .child(text(label, 14., WHITE).font_weight(FontWeight::MEDIUM))
+        .child(
+            row()
+                .w(px(41.))
+                .h(px(24.))
+                .p(px(3.))
+                .rounded_full()
+                .bg(if checked {
+                    rgba(0x63c8a0ff)
+                } else {
+                    rgba(0xffffff36)
+                })
+                .when(checked, |s| s.justify_end())
+                .child(
+                    div()
+                        .size(px(18.))
+                        .rounded_full()
+                        .bg(rgb(WHITE))
+                        .shadow_sm(),
+                ),
+        )
+}

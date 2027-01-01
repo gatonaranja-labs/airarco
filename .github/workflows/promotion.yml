@@ -1,0 +1,71 @@
+name: Promote or sync branches
+
+on:
+  workflow_dispatch:
+    inputs:
+      direction:
+        description: Open a pull request. A maintainer must merge it.
+        type: choice
+        options: [promote, sync]
+        default: promote
+        required: true
+  workflow_call:
+    inputs:
+      direction:
+        type: string
+        required: true
+    secrets:
+      RELEASE_PLEASE_TOKEN:
+        required: false
+
+permissions:
+  contents: read
+  pull-requests: write
+  actions: write
+
+jobs:
+  propose:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Open or reuse the branch PR
+        id: proposal
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+          DIRECTION: ${{ inputs.direction }}
+        run: |
+          set -euo pipefail
+          case "$DIRECTION" in
+            promote)
+              head=develop
+              base=main
+              title='chore(release): promote develop to main'
+              ;;
+            sync)
+              head=main
+              base=develop
+              title='chore(release): sync the published version into develop'
+              ;;
+            *) exit 1 ;;
+          esac
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls?state=open&base=$base&head=$GITHUB_REPOSITORY_OWNER:$head" --jq '.[0].number // empty')
+          if [[ -z "$pr" ]]; then
+            url=$(gh pr create --repo "$GITHUB_REPOSITORY" --base "$base" --head "$head" --title "$title" \
+              --body 'Review the changes and required Linux and Windows checks before merging with a merge commit.')
+            pr=${url##*/}
+          fi
+          [[ "$pr" =~ ^[1-9][0-9]*$ ]]
+          echo "Review $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/pull/$pr" >> "$GITHUB_STEP_SUMMARY"
+          echo "pr=$pr" >> "$GITHUB_OUTPUT"
+
+      - name: Start required checks on the proposed merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HAS_CUSTOM_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN != '' }}
+          PR: ${{ steps.proposal.outputs.pr }}
+        run: |
+          author=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '.user.login')
+          if [[ "$HAS_CUSTOM_TOKEN" == false && "$author" == 'github-actions[bot]' ]]; then
+            gh workflow run review.yml --repo "$GITHUB_REPOSITORY" --ref main -f "pr=$PR"
+          fi

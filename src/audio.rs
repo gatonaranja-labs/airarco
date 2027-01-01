@@ -1,7 +1,7 @@
 use crate::platform::AudioServer;
 use crate::{
     config::{self, RAOP, Setup, run},
-    sonos::{self, Room},
+    sonos,
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
@@ -9,26 +9,11 @@ use serde_json::Value;
 use std::{
     collections::{HashMap, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
-    net::Ipv4Addr,
     thread::sleep,
     time::Duration,
 };
 
-#[derive(Clone, Default, Serialize, PartialEq, Debug)]
-pub struct Device {
-    pub id: String,
-    pub title: String,
-    pub air: bool,
-    pub active: bool,
-    pub running: bool,
-    pub volume: u8,
-    pub muted: bool,
-    pub ip: Option<Ipv4Addr>,
-    pub model: String,
-    pub mac: String,
-    pub room: Option<Room>,
-    pub hardware: bool,
-}
+pub use crate::device::Device;
 #[derive(Clone, Default, Serialize, PartialEq, Debug)]
 pub struct Status {
     pub devices: Vec<Device>,
@@ -499,7 +484,7 @@ mod tests {
         )
         .unwrap();
         assert!(device.air && device.mac.is_empty());
-        assert_eq!(device.ip, Some(Ipv4Addr::new(192, 0, 2, 21)));
+        assert_eq!(device.ip, Some(std::net::Ipv4Addr::new(192, 0, 2, 21)));
     }
     #[test]
     fn generic_receiver() {

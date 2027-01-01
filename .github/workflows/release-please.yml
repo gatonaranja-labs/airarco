@@ -20,12 +20,13 @@ concurrency:
 
 jobs:
   prepare:
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[skip release-please]'))
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
       issues: write
+      actions: write
       pull-requests: write
     outputs:
       release_tag: ${{ steps.target.outputs.tag }}
@@ -49,6 +50,22 @@ jobs:
           token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
           target-branch: main
           skip-github-release: true
+
+      # A PR created with GITHUB_TOKEN can otherwise wait for workflow approval.
+      # Only dispatch trusted main and report the verified PR merge result.
+      - name: Run both platforms for the proposed release
+        if: steps.propose.outputs.prs_created == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HAS_CUSTOM_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN != '' }}
+          PR: ${{ fromJSON(steps.propose.outputs.pr || '{}').number }}
+        run: |
+          set -euo pipefail
+          if [[ "$HAS_CUSTOM_TOKEN" == true ]]; then exit 0; fi
+          [[ "$PR" =~ ^[1-9][0-9]*$ ]]
+          branch=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '.head.ref')
+          [[ "$branch" =~ ^release-please--branches--main(--components--airarco)?$ ]]
+          gh workflow run review.yml --repo "$GITHUB_REPOSITORY" --ref main -f "pr=$PR"
 
       - name: Explain pull request permissions
         if: failure() && steps.propose.outcome == 'failure'
@@ -74,12 +91,56 @@ jobs:
           [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]
           printf 'tag=%s\nsha=%s\n' "$TAG" "$SHA" >> "$GITHUB_OUTPUT"
 
-  publish:
+  verify:
     needs: prepare
     if: needs.prepare.outputs.release_tag != ''
     permissions:
-      contents: write
+      contents: read
+      pull-requests: read
     uses: ./.github/workflows/linux.yml
     with:
       release_tag: ${{ needs.prepare.outputs.release_tag }}
       ref: ${{ needs.prepare.outputs.ref }}
+
+  publish:
+    needs: [prepare, verify]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: airarco-linux-x86_64
+          path: dist/
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: airarco-windows-x86_64
+          path: dist/
+      - name: Publish the Linux and Windows archives, installer and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          DRAFT_SHA: ${{ needs.prepare.outputs.ref }}
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum -c SHA256SUMS
+          sha256sum -c SHA256SUMS-windows
+          files=(airarco-linux-x86_64.tar.gz install.sh SHA256SUMS airarco-windows-x86_64.zip SHA256SUMS-windows)
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,targetCommitish,tagName |
+            jq -e --arg sha "$DRAFT_SHA" --arg tag "$RELEASE_TAG" '.isDraft and (.isPrerelease | not) and .targetCommitish == $sha and .tagName == $tag'
+          gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber "${files[@]}"
+          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --target "$DRAFT_SHA" --draft=false --latest
+
+  sync:
+    needs: publish
+    permissions:
+      contents: read
+      pull-requests: write
+      actions: write
+    uses: ./.github/workflows/promotion.yml
+    with:
+      direction: sync
+    secrets:
+      RELEASE_PLEASE_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}

@@ -1,11 +1,15 @@
 //! The native notification icon and sender stay alive when GPUI closes its
 //! last window. Each popup has a private two-way pipe to this agent.
+#[path = "outputs.rs"]
+mod outputs;
 use crate::{
+    audio::{self, Action},
     ui::*,
-    video::{Controller, Request, View},
+    update, video,
 };
 use anyhow::{Context as _, Result, ensure};
 use gpui::{prelude::*, *};
+use serde::{Deserialize, Serialize};
 use std::{
     io::{BufRead, Write},
     process::{Child, Command, Stdio},
@@ -23,10 +27,30 @@ use windows_sys::{
     core::w,
 };
 
+#[derive(Default, Serialize, Deserialize)]
+struct View {
+    video: video::View,
+    audio: audio::View,
+    update: update::View,
+    portable: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+enum Request {
+    Video(video::Request),
+    Audio(Action),
+    Update(update::Request),
+    Install,
+}
+
+static MENU_UPDATE: std::sync::Mutex<Option<update::View>> = std::sync::Mutex::new(None);
+
 enum Event {
     Toggle(i32, i32),
     Request(Request),
-    Changed(View),
+    Video(video::View),
+    Audio(audio::View),
+    Update(update::Report),
     Quit,
 }
 static TX: OnceLock<mpsc::Sender<Event>> = OnceLock::new();
@@ -57,7 +81,26 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 WM_RBUTTONUP => {
                     let menu = CreatePopupMenu();
                     AppendMenuW(menu, MF_STRING, 1, w!("Abrir AirArco"));
+                    AppendMenuW(menu, MF_STRING, 4, w!("Detener audio"));
                     AppendMenuW(menu, MF_STRING, 2, w!("Detener vídeo"));
+                    let state = MENU_UPDATE
+                        .lock()
+                        .ok()
+                        .and_then(|s| s.clone())
+                        .unwrap_or_default();
+                    let label: Vec<_> = state.label().encode_utf16().chain([0]).collect();
+                    let action = state.action();
+                    AppendMenuW(
+                        menu,
+                        if action.is_some() {
+                            MF_STRING
+                        } else {
+                            MF_GRAYED
+                        },
+                        5,
+                        label.as_ptr(),
+                    );
+                    AppendMenuW(menu, MF_SEPARATOR, 0, null());
                     AppendMenuW(menu, MF_STRING, 3, w!("Salir de AirArco"));
                     SetForegroundWindow(hwnd);
                     let id = TrackPopupMenu(
@@ -75,7 +118,13 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                     DestroyMenu(menu);
                     match id {
                         1 => emit(Event::Toggle(point.x, point.y)),
-                        2 => emit(Event::Request(Request::Stop)),
+                        2 => emit(Event::Request(Request::Video(video::Request::Stop))),
+                        4 => emit(Event::Request(Request::Audio(Action::Release))),
+                        5 => {
+                            if let Some(r) = action {
+                                emit(Event::Request(Request::Update(r)));
+                            }
+                        }
                         3 => PostQuitMessage(0),
                         _ => {}
                     }
@@ -149,6 +198,14 @@ fn shell(background: bool) -> Result<()> {
         if taskbar != 0 {
             let _ = TASKBAR_CREATED.set(taskbar);
         }
+        if std::env::var_os("AIRARCO_UPDATE_FAILED").is_some() {
+            warn("No se pudo iniciar la actualización. Se restauró la versión anterior.");
+        } else if std::env::var_os("AIRARCO_UPDATED").is_some() {
+            notify(
+                &format!("AirArco se actualizó a v{}.", update::VERSION),
+                NIIF_INFO,
+            );
+        }
         if !background {
             emit(Event::Toggle(-1, -1));
         }
@@ -171,6 +228,9 @@ fn shell(background: bool) -> Result<()> {
 // The native file and PIN dialogs take focus and dismiss the popup. Keep
 // connection errors visible even when that process has already exited.
 fn warn(message: &str) {
+    notify(message, NIIF_WARNING)
+}
+fn notify(message: &str, flags: u32) {
     unsafe {
         let hwnd = FindWindowW(w!("AirArco.Video.Tray"), null());
         if hwnd.is_null() {
@@ -181,7 +241,7 @@ fn warn(message: &str) {
             hWnd: hwnd,
             uID: 1,
             uFlags: NIF_INFO,
-            dwInfoFlags: NIIF_WARNING,
+            dwInfoFlags: flags,
             ..Default::default()
         };
         for (c, u) in item.szInfoTitle.iter_mut().zip("AirArco".encode_utf16()) {
@@ -222,10 +282,32 @@ fn launch(x: i32, y: i32, view: &View) -> Result<Child> {
     Ok(child)
 }
 
-fn agent(rx: mpsc::Receiver<Event>) {
-    let sender = Controller::new(|v| emit(Event::Changed(v)));
+fn finish_panel(child: &mut Option<Child>) {
+    if let Some(mut panel) = child.take() {
+        drop(panel.stdin.take());
+        let _ = panel.wait();
+    }
+}
+
+fn exit_tray() {
+    // Return control to the owner of the notification icon.
+    unsafe {
+        let hwnd = FindWindowW(w!("AirArco.Video.Tray"), null());
+        if !hwnd.is_null() {
+            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        }
+    }
+}
+
+fn agent(rx: mpsc::Receiver<Event>) -> Result<()> {
+    let sender = video::Controller::new(|v| emit(Event::Video(v)));
+    let audio = audio::Controller::start(|v| emit(Event::Audio(v)))?;
+    let updates = update::start(|report| emit(Event::Update(report)));
     let mut child: Option<Child> = None;
-    let mut view = View::default();
+    let mut view = View {
+        portable: update::installed_path().is_ok_and(|target| !target.exists()),
+        ..View::default()
+    };
     while let Ok(event) = rx.recv() {
         if child
             .as_mut()
@@ -236,35 +318,78 @@ fn agent(rx: mpsc::Receiver<Event>) {
         match event {
             Event::Quit => break,
             Event::Toggle(x, y) => {
-                if let Some(mut c) = child.take() {
-                    drop(c.stdin.take());
-                    let _ = c.wait();
+                if child.is_some() {
+                    finish_panel(&mut child);
                 } else {
                     child = launch(x, y, &view)
                         .inspect_err(|_| warn("No se pudo abrir el panel."))
                         .ok();
-                    sender.request(Request::Scan);
+                    audio.request(Action::Refresh);
+                }
+                continue;
+            }
+            Event::Request(Request::Video(r)) => sender.request(r),
+            Event::Request(Request::Audio(r)) => audio.request(r),
+            Event::Request(Request::Update(r)) => {
+                let _ = updates.send(r);
+            }
+            Event::Request(Request::Install) if view.portable => {
+                if let Err(err) = update::install_user() {
+                    warn(&format!("No se pudo instalar AirArco. {err}"));
+                } else {
+                    if view.audio.startup
+                        && let Ok(path) = update::installed_path()
+                        && audio::startup(&path, true).is_err()
+                    {
+                        warn("No se pudo actualizar el inicio automático.");
+                    }
+                    exit_tray();
+                    break;
                 }
             }
-            Event::Request(r) => sender.request(r),
-            Event::Changed(v) => {
+            Event::Request(Request::Install) => {}
+            Event::Video(v) => {
                 if let Some(message) = &v.warning
-                    && v.warning != view.warning
+                    && v.warning != view.video.warning
                 {
                     warn(message);
                 }
-                view = v;
-                if let Some(c) = child.as_mut() {
-                    report(c, &view);
-                }
+                view.video = v;
             }
+            Event::Audio(a) => {
+                if let Some(message) = &a.warning
+                    && a.warning != view.audio.warning
+                {
+                    warn(message);
+                }
+                view.audio = a;
+            }
+            Event::Update(update::Report::Changed(status)) => {
+                let _ = MENU_UPDATE
+                    .lock()
+                    .map(|mut slot| *slot = Some(status.clone()));
+                view.update = status;
+            }
+            Event::Update(update::Report::Notify(message)) => notify(&message, NIIF_INFO),
+            Event::Update(update::Report::Ready(stage)) => match stage.restart() {
+                Ok(()) => {
+                    exit_tray();
+                    break;
+                }
+                Err(_) => {
+                    warn("No se pudo reiniciar AirArco. Se conserva la versión actual.");
+                    let _ = updates.send(update::Request::Check);
+                }
+            },
+        }
+        if let Some(c) = child.as_mut() {
+            report(c, &view);
         }
     }
-    if let Some(mut c) = child {
-        drop(c.stdin.take());
-        let _ = c.wait();
-    }
+    finish_panel(&mut child);
     sender.shutdown();
+    audio.shutdown();
+    Ok(())
 }
 
 fn send(r: Request) {
@@ -272,12 +397,234 @@ fn send(r: Request) {
         let _ = writeln!(std::io::stdout(), "{line}");
     }
 }
+
+#[derive(Default, Clone, Copy, PartialEq)]
+enum Page {
+    #[default]
+    Audio,
+    Video,
+    Settings,
+}
+
 struct Panel {
     view: View,
     focus: FocusHandle,
+    page: Page,
+    selecting: bool,
+    selected: Vec<String>,
+    drag: Option<(String, Bounds<Pixels>, u8)>,
+    busy: bool,
 }
+
+impl Panel {
+    fn send(&mut self, action: Action, cx: &mut Context<Self>) {
+        if !self.busy || matches!(action, Action::Release) {
+            self.busy = !matches!(action, Action::Refresh);
+            send(Request::Audio(action));
+            cx.notify();
+        }
+    }
+
+    fn choose(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.selecting {
+            if self.selected.contains(&id) {
+                self.selected.retain(|key| key != &id);
+            } else {
+                self.selected.push(id);
+            }
+            cx.notify();
+        } else {
+            self.send(Action::Route(vec![id]), cx);
+        }
+    }
+
+    fn outputs(&self, cx: &mut Context<Self>) -> Div {
+        let audio = &self.view.audio;
+        let active = audio.devices.iter().any(|d| d.active && d.air);
+        let caption = if self.busy {
+            "Conectando…"
+        } else if self.selecting {
+            "Elige las salidas"
+        } else if audio.scanning {
+            "Buscando altavoces…"
+        } else {
+            "AirPlay"
+        };
+        let mut list = col().gap(px(8.)).child(
+            row()
+                .justify_between()
+                .child(text(caption, 14., WHITE).font_weight(FontWeight::SEMIBOLD))
+                .child(
+                    round_button("refresh")
+                        .when(audio.scanning, |b| b.opacity(0.45))
+                        .on_click(cx.listener(|this, _, _, cx| this.send(Action::Refresh, cx))),
+                ),
+        );
+        if let Some(message) = &audio.warning {
+            list = list.child(text(message.clone(), 13., 0xffcb90));
+        }
+        if let update::Phase::Available(_) = &self.view.update.phase {
+            list = list.child(self.update_button());
+        }
+        if active || audio.managed {
+            list = list.child(
+                pill(
+                    if audio.managed {
+                        "Detener y separar grupo"
+                    } else {
+                        "Detener audio"
+                    },
+                    false,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.selecting = false;
+                    this.send(Action::Release, cx)
+                })),
+            );
+        }
+        let count = audio.devices.iter().filter(|d| d.air).count();
+        if count > 1 || self.selecting {
+            if self.selecting && !self.selected.is_empty() {
+                let caption = format!("Reproducir en {}", self.selected.len());
+                list = list.child(pill(&caption, true).on_click(cx.listener(|this, _, _, cx| {
+                    this.selecting = false;
+                    let ids = std::mem::take(&mut this.selected);
+                    this.send(Action::Route(ids), cx);
+                })));
+            }
+            list = list.child(
+                pill(
+                    if self.selecting {
+                        "Cancelar"
+                    } else {
+                        "Varias salidas"
+                    },
+                    false,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.selecting = !this.selecting;
+                    this.selected = this
+                        .view
+                        .audio
+                        .devices
+                        .iter()
+                        .filter(|d| d.active && d.air)
+                        .map(|d| d.id.clone())
+                        .collect();
+                    cx.notify();
+                })),
+            );
+        }
+        for (i, d) in audio.devices.iter().enumerate() {
+            if d.air || !self.selecting {
+                list = list.child(self.device(d, i, cx));
+            }
+        }
+        if count == 0 && !audio.scanning {
+            list = list.child(text(
+                "Conecta el altavoz a esta red y activa AirPlay.",
+                13.,
+                DIM,
+            ));
+        } else if count > 0 {
+            list = list.child(text(
+                "Se comparte el audio de la salida elegida. La reproducción local continúa.",
+                12.,
+                DIM,
+            ));
+        }
+        list
+    }
+
+    fn update_button(&self) -> Stateful<Div> {
+        let state = &self.view.update;
+        let action = state.action();
+        pill(
+            &state.label(),
+            matches!(state.phase, update::Phase::Available(_)),
+        )
+        .when(action.is_none(), |s| s.opacity(0.5))
+        .on_click(move |_, _, _| {
+            if let Some(r) = action.clone() {
+                send(Request::Update(r));
+            }
+        })
+    }
+
+    fn settings(&self, cx: &mut Context<Self>) -> Div {
+        let a = &self.view.audio;
+        let (native, startup, auto) = (a.native, a.startup, self.view.update.automatic);
+        let mut list = col()
+            .gap(px(9.))
+            .child(
+                text(format!("AirArco v{}", update::VERSION), 14., WHITE)
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .child(self.update_button())
+            .when(self.view.portable, |s| {
+                s.child(
+                    pill("Instalar para este usuario", false)
+                        .on_click(|_, _, _| send(Request::Install)),
+                )
+                .child(text(
+                    "La instalación permite actualizar desde la bandeja y reinicia AirArco.",
+                    12.,
+                    DIM,
+                ))
+            })
+            .child(
+                switch("Búsqueda automática", auto).on_click(move |_, _, _| {
+                    send(Request::Update(update::Request::Automatic(!auto)))
+                }),
+            )
+            .child(switch("Iniciar con Windows", startup).on_click(
+                cx.listener(move |this, _, _, cx| this.send(Action::Startup(!startup), cx)),
+            ))
+            .child(switch("Agrupación Sonos", native).on_click(
+                cx.listener(move |this, _, _, cx| this.send(Action::Native(!native), cx)),
+            ))
+            .child(text("Fuente de audio", 14., WHITE).font_weight(FontWeight::SEMIBOLD));
+        if a.devices.iter().any(|d| d.active && d.air) {
+            return list.child(text("Detén el audio para cambiar la fuente.", 13., DIM));
+        }
+        let choices = std::iter::once((None, "Salida predeterminada".to_string())).chain(
+            a.sources
+                .iter()
+                .map(|(id, label)| (Some(id.clone()), label.clone())),
+        );
+        for (i, (id, label)) in choices.enumerate() {
+            let checked = id == a.source;
+            list =
+                list.child(
+                    row()
+                        .id(("capture", i))
+                        .h(px(33.))
+                        .gap(px(8.))
+                        .cursor_pointer()
+                        .child(
+                            text(label, 14., if checked { ACCENT } else { WHITE })
+                                .flex_1()
+                                .min_w_0()
+                                .truncate(),
+                        )
+                        .when(checked, |s| s.child(icon("check", 18., ACCENT)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.send(Action::Source(id.clone()), cx)
+                        })),
+                );
+        }
+        list.child(text("Para escuchar solo en AirPlay, dirige tus aplicaciones a una salida virtual y selecciónala aquí.",12.,DIM))
+    }
+}
+
 impl Render for Panel {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let sub = self.page != Page::Audio;
+        let body = match self.page {
+            Page::Audio => self.outputs(cx),
+            Page::Settings => self.settings(cx),
+            Page::Video => controls(&self.view.video, |r| send(Request::Video(r))),
+        };
         div()
             .size_full()
             .rounded(px(22.))
@@ -296,31 +643,80 @@ impl Render for Panel {
                     w.remove_window()
                 }
             })
+            .on_mouse_move(
+                cx.listener(|this, e: &MouseMoveEvent, _, cx| this.drag_to(e.position.x, cx)),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.finish_drag(cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.finish_drag(cx)),
+            )
             .child(
                 row()
-                    .gap(px(12.))
+                    .gap(px(10.))
+                    .when(sub, |s| {
+                        s.child(round_button("back").on_click(cx.listener(|this, _, _, cx| {
+                            this.page = Page::Audio;
+                            cx.notify();
+                        })))
+                    })
                     .child(
                         row()
                             .flex_1()
                             .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move())
-                            .child(
-                                svg()
-                                    .path("brand")
-                                    .w(px(116.))
-                                    .h(px(28.))
-                                    .text_color(rgb(ACCENT)),
-                            ),
+                            .when(!sub, |s| {
+                                s.child(
+                                    svg()
+                                        .path("brand")
+                                        .w(px(116.))
+                                        .h(px(28.))
+                                        .text_color(rgb(ACCENT)),
+                                )
+                            })
+                            .when(sub, |s| {
+                                s.child(
+                                    text(
+                                        if self.page == Page::Video {
+                                            "Vídeo"
+                                        } else {
+                                            "Ajustes"
+                                        },
+                                        20.,
+                                        WHITE,
+                                    )
+                                    .font_weight(FontWeight::SEMIBOLD),
+                                )
+                            }),
                     )
-                    .child(text("Vídeo", 14., DIM))
+                    .when(!sub, |s| {
+                        s.child(
+                            round_button("tv")
+                                .when(self.view.video.active, |b| b.bg(rgba(0x63c8a068)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.page = Page::Video;
+                                    send(Request::Video(video::Request::Scan));
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            round_button("settings").on_click(cx.listener(|this, _, _, cx| {
+                                this.page = Page::Settings;
+                                cx.notify();
+                            })),
+                        )
+                    })
                     .child(round_button("close").on_click(|_, w, _| w.remove_window())),
             )
             .child(
                 col()
-                    .id("scroll")
+                    .id(("scroll", self.page as usize))
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .child(controls(&self.view, send).flex_shrink_0()),
+                    .child(body.flex_shrink_0()),
             )
     }
 }
@@ -384,6 +780,10 @@ fn popup(x: i32, y: i32) {
                         while let Ok(view) = rx.recv().await {
                             if this
                                 .update(cx, |this, cx| {
+                                    this.busy = view.audio.busy;
+                                    this.selected.retain(|id| {
+                                        view.audio.devices.iter().any(|d| &d.id == id)
+                                    });
                                     this.view = view;
                                     cx.notify();
                                 })
@@ -400,7 +800,16 @@ fn popup(x: i32, y: i32) {
                             cx.background_executor()
                                 .timer(Duration::from_secs(15))
                                 .await;
-                            if this.update(cx, |_, _| send(Request::Scan)).is_err() {
+                            if this
+                                .update(cx, |this, _| {
+                                    if this.page == Page::Video {
+                                        send(Request::Video(video::Request::Scan));
+                                    } else {
+                                        send(Request::Audio(Action::Refresh));
+                                    }
+                                })
+                                .is_err()
+                            {
                                 break;
                             }
                         }
@@ -408,6 +817,11 @@ fn popup(x: i32, y: i32) {
                     .detach();
                     Panel {
                         view: View::default(),
+                        page: Page::Audio,
+                        busy: false,
+                        selected: vec![],
+                        selecting: false,
+                        drag: None,
                         focus,
                     }
                 })
@@ -430,6 +844,8 @@ pub fn run(args: &[String]) -> Result<()> {
     let worker = thread::spawn(move || agent(rx));
     let result = shell(args.first().is_some_and(|s| s == "--tray"));
     emit(Event::Quit);
-    let _ = worker.join();
+    worker
+        .join()
+        .map_err(|_| anyhow::anyhow!("Error del agente."))??;
     result
 }
