@@ -308,6 +308,7 @@ fn verify_playback(path: PathBuf) -> Result<()> {
         modern: true,
         direct: true,
         mirror: true,
+        audio: true,
         model: "Test".into(),
         paired: false,
         pin: true,
@@ -335,14 +336,10 @@ fn verify_playback(path: PathBuf) -> Result<()> {
                 .context("missing pairing")
         };
         {
-            use crate::sender::{self, Session, Target};
-            let base = sender::origin();
-            let target = Target {
-                addr: endpoint,
-                modern: true,
-            };
-            let mut audio = Session::connect(target, base, Some(reconnect()?))?;
-            audio.send(sender::timeline(base), &[17; sender::SAMPLES])?;
+            // Reuse the paired TV without opening video or the desktop monitor.
+            let mut audio = output::AudioOnly::connect(endpoint, reconnect()?)?;
+            audio.push(&[17; 114])?;
+            audio.push(&[17; crate::sender::SAMPLES - 114])?;
         }
         playback::cast(
             &Controller::new(|_| {}),

@@ -162,7 +162,7 @@ impl ksni::Tray for Tray {
         if self.video.active {
             items.push(
                 StandardItem {
-                    label: "Detener vídeo".into(),
+                    label: self.video.stop_label().into(),
                     activate: Box::new(|t: &mut Self| {
                         let _ = t.tx.send(Event::Video(video::Request::Stop));
                     }),

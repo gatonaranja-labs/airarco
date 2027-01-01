@@ -110,7 +110,6 @@ impl Receiver {
         )
     }
 
-    #[cfg(any(windows, test))]
     pub fn audio_endpoint(&self) -> Option<(SocketAddr, bool)> {
         if self.restricted || (!self.raop && !self.features.contains(Features::AUDIO)) {
             return None;

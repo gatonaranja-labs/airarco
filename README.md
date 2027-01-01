@@ -31,6 +31,10 @@ Pairing credentials from earlier releases are not imported. Expect to pair once 
 
 For direct playback the receiver gets the media URL, including its query parameters. For a local file, AirArco opens a temporary HTTP endpoint restricted to the receiver IP and the selected file. It closes when playback ends. Only share links and files you trust the receiver to access.
 
+### TV audio without a picture
+
+Open a compatible display and choose **Solo audio**. On Linux, when a paired AirPlay 2 display advertises audio but the sound server has no matching RAOP output, AirArco can stream the default playback mix directly with the display's verified identity. This includes other apps and notifications. Local playback continues. **Detener audio** ends the stream. This direct TV path is separate from the Linux combined output and does not open a screen picker. For displays already listed as audio outputs, including on Windows, the normal audio route and volume controls apply. Display discovery alone does not imply audio support.
+
 ## Multiroom
 
 Use **Reproducir en ambos** or **Agrupar salidas** on Linux and **Varias salidas** on Windows. The tray menu also offers **Reproducir en todos**. Each destination must be accessible to the platform's audio backend. Pairing or access restrictions still apply.

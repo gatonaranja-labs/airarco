@@ -1,4 +1,4 @@
-//! Windows audio transport. WASAPI clocks the packets. Every receiver uses
+//! Desktop audio transport. The local playback endpoint clocks the packets. Every receiver uses
 //! the same sample number and NTP origin, even after a retransmission.
 use anyhow::{Context, Result, bail, ensure};
 use cidermill_airplay::{

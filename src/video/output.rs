@@ -119,6 +119,43 @@ impl Drop for Output {
     }
 }
 
+/// Send the current mix to a paired display with no OS audio sink.
+/// Keep the capture blocks and the receiver's ALAC packet boundaries independent.
+pub(super) struct AudioOnly {
+    session: crate::sender::Session,
+    timeline: cidermill_airplay::audio::SendTimeline,
+    partial: [i32; crate::sender::SAMPLES],
+    used: usize,
+}
+
+impl AudioOnly {
+    pub(super) fn connect(
+        addr: std::net::SocketAddr,
+        channel: cidermill_airplay::ControlChannel,
+    ) -> Result<Self> {
+        use crate::sender::{self, Session, Target};
+        let base = sender::origin();
+        let session = Session::connect(Target { addr, modern: true }, base, Some(channel))?;
+        Ok(Self {
+            session,
+            timeline: sender::timeline(base),
+            partial: [0; sender::SAMPLES],
+            used: 0,
+        })
+    }
+    pub(super) fn push(&mut self, block: &[i16]) -> Result<()> {
+        for sample in block {
+            self.partial[self.used] = i32::from(*sample);
+            self.used += 1;
+            if self.used == self.partial.len() {
+                self.session.send(self.timeline, &self.partial)?;
+                self.used = 0;
+            }
+        }
+        Ok(())
+    }
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;

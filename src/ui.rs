@@ -164,7 +164,7 @@ pub fn screen_row(
         &view.status
     } else if d.restricted {
         "Solo miembros de Casa"
-    } else if dual {
+    } else if dual || d.standalone_audio(dual) {
         "Audio y vídeo"
     } else if d.mirror {
         "Vídeo y pantalla"
@@ -245,15 +245,18 @@ pub fn screen_row(
         );
     if playing {
         tile =
-            tile.child(pill("Detener vídeo", false).on_click(move |_, _, _| send(Request::Stop)));
+            tile.child(pill(view.stop_label(), false).on_click(move |_, _, _| send(Request::Stop)));
     } else if open {
         let mut actions = row().gap(px(6.)).w_full();
         for (mode, label, glyph) in [
+            (Mode::Audio, "Solo audio", "volume"),
             (Mode::File, "Archivo", "file"),
             (Mode::Url, "Enlace", "link"),
             (Mode::Mirror, "Duplicar", "tv"),
         ] {
-            if mode == Mode::Mirror && !d.mirror {
+            if (mode == Mode::Mirror && !d.mirror)
+                || (mode == Mode::Audio && !d.standalone_audio(dual))
+            {
                 continue;
             }
             let key = d.id.clone();

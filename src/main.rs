@@ -18,7 +18,6 @@ mod platform;
 #[cfg(target_os = "linux")]
 mod popup;
 mod realtime;
-#[cfg(any(windows, test))]
 mod sender;
 mod sonos;
 #[cfg(target_os = "linux")]

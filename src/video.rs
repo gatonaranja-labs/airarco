@@ -8,7 +8,6 @@ mod http;
 mod media;
 mod mirror;
 mod output;
-#[cfg(any(windows, test))]
 pub(crate) use mirror::{Events, start_clock};
 mod pairing;
 mod playback;
@@ -42,6 +41,8 @@ pub struct Display {
     modern: bool,
     direct: bool,
     pub mirror: bool,
+    #[serde(default)]
+    pub audio: bool,
     pub model: String,
     pub paired: bool,
     pub pin: bool,
@@ -50,6 +51,7 @@ pub struct Display {
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 pub enum Mode {
+    Audio,
     File,
     Url,
     Mirror,
@@ -72,6 +74,8 @@ pub struct View {
     pub selected: Option<String>,
     pub scanning: bool,
     pub active: bool,
+    #[serde(default)]
+    pub audio_only: bool,
     pub status: String,
     pub warning: Option<String>,
 }
@@ -89,6 +93,9 @@ fn include_display(d: discovery::Receiver) -> Option<Display> {
     let direct = d.features.contains(Features::VIDEO_V1);
     let mirror = d.features.contains(Features::SCREEN);
     let modern = !direct || d.has_modern_pairing();
+    let audio = modern
+        && d.audio_endpoint()
+            .is_some_and(|(addr, modern)| modern && addr == d.addr);
     let id = if d.mac.is_empty() {
         d.addr.to_string()
     } else {
@@ -111,6 +118,7 @@ fn include_display(d: discovery::Receiver) -> Option<Display> {
         modern,
         direct,
         mirror: mirror && modern,
+        audio,
     })
 }
 
@@ -133,6 +141,7 @@ impl Display {
             modern: true,
             direct: false,
             mirror: false,
+            audio: true,
             model: d.model.clone(),
             restricted: d.restricted,
         }
@@ -210,6 +219,13 @@ pub struct MenuDevice {
 }
 
 impl View {
+    pub fn stop_label(&self) -> &'static str {
+        if self.audio_only {
+            "Detener audio"
+        } else {
+            "Detener vídeo"
+        }
+    }
     pub fn menu(&self, devices: &[crate::device::Device]) -> Vec<MenuDevice> {
         let mut rows = self.destinations(devices);
         rows.extend(
@@ -235,13 +251,24 @@ impl View {
                         d.title.clone()
                     };
                     active = d.active;
-                    actions.push(("Reproducir audio", Choice::Audio(d.id.clone())));
+                    if row.display.is_none() || !self.active || self.selected() != row.display {
+                        actions.push((
+                            if row.display.is_some() {
+                                "Solo audio"
+                            } else {
+                                "Reproducir audio"
+                            },
+                            Choice::Audio(d.id.clone()),
+                        ));
+                    }
                 }
                 if let Some(d) = row.display {
                     let status = if d.restricted {
                         "Solo Casa"
                     } else if d.needs_pairing() {
                         "Enlazar"
+                    } else if d.audio || row.speaker.is_some() {
+                        "Audio y vídeo"
                     } else {
                         "Vídeo"
                     };
@@ -249,10 +276,10 @@ impl View {
                     if self.active {
                         if self.selected.as_ref() == Some(&d.id) {
                             active = true;
-                            actions.push(("Detener vídeo", Choice::Video(Request::Stop)));
+                            actions.push((self.stop_label(), Choice::Video(Request::Stop)));
                         }
                     } else {
-                        for (label, mode) in d.actions() {
+                        for (label, mode) in d.actions(row.speaker.is_some()) {
                             actions
                                 .push((label, Choice::Video(Request::Start(d.id.clone(), mode))));
                         }
@@ -299,11 +326,19 @@ impl Display {
     pub fn needs_pairing(&self) -> bool {
         !self.paired && !self.restricted && (self.pin || self.modern)
     }
-    pub fn actions(&self) -> Vec<(&'static str, Mode)> {
+    // Windows routes these devices through the normal WASAPI endpoint
+    // selector. On Linux a paired TV can be absent from the RAOP sinks.
+    pub fn standalone_audio(&self, dual: bool) -> bool {
+        cfg!(target_os = "linux") && self.audio && self.modern && !self.restricted && !dual
+    }
+    pub fn actions(&self, dual: bool) -> Vec<(&'static str, Mode)> {
         if self.restricted {
             return vec![];
         }
         let mut actions = vec![("Abrir archivo", Mode::File), ("Abrir enlace", Mode::Url)];
+        if self.standalone_audio(dual) {
+            actions.insert(0, ("Solo audio", Mode::Audio));
+        }
         if self.mirror {
             actions.push(("Duplicar pantalla", Mode::Mirror));
         }
@@ -478,13 +513,19 @@ impl Controller {
                 let Some(display) = v
                     .devices
                     .iter()
-                    .find(|d| d.id == id && !d.restricted && (mode != Mode::Mirror || d.mirror))
+                    .find(|d| {
+                        d.id == id
+                            && !d.restricted
+                            && (mode != Mode::Mirror || d.mirror)
+                            && (mode != Mode::Audio || d.standalone_audio(false))
+                    })
                     .cloned()
                 else {
                     return;
                 };
                 v.selected = Some(id);
                 v.active = true;
+                v.audio_only = mode == Mode::Audio;
                 v.warning = None;
                 v.status = "Preparando…".into();
                 self.cancel.store(false, Ordering::Release);
@@ -493,6 +534,7 @@ impl Controller {
                     let result = me.run(&display, mode, None);
                     me.change(|v| {
                         v.active = false;
+                        v.audio_only = false;
                         v.status.clear();
                         if !me.cancelled() {
                             match result {
@@ -547,6 +589,10 @@ impl Controller {
             mode != Mode::Mirror || display.mirror,
             "La pantalla no anuncia duplicación compatible."
         );
+        ensure!(
+            mode != Mode::Audio || display.standalone_audio(false),
+            "La pantalla no anuncia audio compatible."
+        );
         let path = pairing::path(&display.id)?;
         self.progress("Conectando…");
         let channel = pairing::authorized(display, &path, mode == Mode::Pair, || {
@@ -580,6 +626,23 @@ impl Controller {
         }
         if mode == Mode::Pair {
             return Ok("Pantalla enlazada.");
+        }
+        if mode == Mode::Audio {
+            let mut session = output::AudioOnly::connect(display.endpoint, channel)?;
+            if self.cancelled() {
+                return Ok("");
+            }
+            let mut source = output::Output::open()
+                .context("No se pudo abrir el audio del equipo. Comprueba parec.")?;
+            self.progress("Audio del equipo");
+            while !self.cancelled() {
+                if let Some((_, block)) = source.next()? {
+                    session.push(&block)?;
+                } else {
+                    thread::sleep(Duration::from_millis(4));
+                }
+            }
+            return Ok("Audio detenido.");
         }
         let reconnect = || {
             pairing::authorized(display, &path, false, || Ok(None))?
@@ -711,6 +774,7 @@ mod tests {
             direct: true,
             modern: true,
             mirror: true,
+            audio: true,
             model: "TV".into(),
             paired: false,
             pin: false,
@@ -744,6 +808,45 @@ mod tests {
         assert_eq!(menu.len(), 1);
         assert!(matches!(menu[0].actions[0].1, Choice::Audio(_)));
         assert!(menu[0].actions.iter().any(|(_,action)| matches!(action,Choice::Video(Request::Start(target,Mode::File)) if target=="hap-001122334455")));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn paired_tv_offers_audio_even_without_a_raop_sink() {
+        let record =
+            discovery::Receiver::parse("TV", "192.168.1.4:7000".parse().unwrap(), false, |key| {
+                match key {
+                    "features" => Some("0x7F8AD0,0x38BCB46".into()),
+                    "flags" => Some("0x244".into()),
+                    _ => None,
+                }
+            })
+            .unwrap();
+        let mut display = include_display(record).unwrap();
+        display.paired = true;
+        assert!(display.standalone_audio(false));
+        assert!(!display.standalone_audio(true));
+        let mut view = View {
+            devices: vec![display.clone()],
+            ..Default::default()
+        };
+        let menu = view.menu(&[]);
+        assert!(matches!(
+            menu[0].actions[0],
+            ("Solo audio", Choice::Video(Request::Start(_, Mode::Audio)))
+        ));
+        view.selected = Some(display.id.clone());
+        view.active = true;
+        view.audio_only = true;
+        assert!(matches!(
+            view.menu(&[])[0].actions[0],
+            ("Detener audio", Choice::Video(Request::Stop))
+        ));
+        display.audio = false;
+        assert!(!display.standalone_audio(false));
+        display.audio = true;
+        display.restricted = true;
+        assert!(display.actions(false).is_empty());
     }
 
     #[test]
