@@ -10,6 +10,7 @@ mod brand;
 mod config;
 mod device;
 mod discovery;
+mod multiroom;
 #[cfg(target_os = "linux")]
 mod panel;
 #[cfg(target_os = "linux")]

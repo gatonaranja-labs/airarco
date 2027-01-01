@@ -307,34 +307,24 @@ impl Worker {
         let mut devices = self.view.devices.clone();
         devices.retain(|d| ids.contains(&d.id));
         sonos::enrich(&mut devices);
-        let mut group: Vec<_> = ids
+        let selected = ids
             .iter()
-            .map(|id| devices.iter().find(|d| &d.id == id).unwrap())
-            .collect();
-        let native = self.view.native && group.len() > 1 && group.iter().all(|d| d.room.is_some());
-        if native {
-            if let Some(i) = group.iter().position(|d| {
-                d.room
-                    .as_ref()
-                    .is_some_and(|r| r.members.len() > 1 && r.leader == r.id)
-            }) {
-                group.swap(0, i);
-                ids.swap(0, i);
-            }
-            sonos::validate(&group)?;
-        } else if group.len() > 1 {
-            ensure!(
-                !group
+            .map(|id| {
+                devices
                     .iter()
-                    .any(|d| d.room.as_ref().is_some_and(|r| r.members.len() > 1)),
-                "Separa el grupo Sonos antes de duplicar el audio."
-            );
+                    .find(|d| &d.id == id)
+                    .context("Salida no disponible.")
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let plan = crate::multiroom::plan(selected, self.view.native, None)?;
+        if let Some(group) = &plan.join {
+            ids = group.iter().map(|d| d.id.clone()).collect();
         }
         let mut levels = HashMap::new();
         let base = sender::origin();
         let streams: Streams = thread::scope(|scope| -> Result<_> {
             let mut jobs = Vec::new();
-            for d in group.iter().take(if native { 1 } else { group.len() }) {
+            for d in &plan.outputs {
                 let speaker = &self.targets[&d.id];
                 // Keep concurrent connections, but never show competing PIN prompts.
                 let verified = if let Some(identity) = &speaker.identity {
@@ -360,7 +350,9 @@ impl Worker {
                 device.needs_pairing = false;
             }
         }
-        if native && let Err(err) = sonos::join(&group) {
+        if let Some(group) = &plan.join
+            && let Err(err) = sonos::join(group)
+        {
             let _ = sonos::release(&devices);
             return Err(err);
         }
@@ -384,7 +376,7 @@ impl Worker {
             levels,
             ids,
         });
-        if native {
+        if plan.join.is_some() {
             let tx = self.tx.clone();
             thread::spawn(move || {
                 thread::sleep(Duration::from_secs(5));

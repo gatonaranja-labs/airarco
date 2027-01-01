@@ -13,7 +13,7 @@ Send desktop audio to speakers or cast a video to a display from one tray menu. 
 ## Features
 
 - **One device list.** Speakers, displays and local audio outputs have distinct icons. A receiver with audio and video can show both controls in one row. Right-click the tray icon for device shortcuts, grouping controls where available, and updates.
-- **Audio routing.** Adjust volume, mute individual outputs, select several speakers or use native grouping for compatible Sonos rooms.
+- **Audio routing.** Adjust volume, mute individual outputs and play on multiple AirPlay receivers, including mixed brands.
 - **Casting.** Drop a video into the file prompt, browse for it, paste a direct media URL or share a screen with browser consent.
 - **Discovery and pairing.** AirArco browses AirPlay and RAOP using multicast DNS. An **Enlazar** badge identifies displays that need pairing. The PIN and password fields are masked by default.
 - **Desktop integration.** The popup closes on focus loss while the tray agent keeps playing. Translucent panels request compositor blur on compatible desktops. Updates always wait for confirmation before installation.
@@ -30,6 +30,14 @@ When a paired display advertises both playback modes but rejects the direct play
 Pairing credentials from earlier releases are not imported. Expect to pair once after upgrading. Verified identities are stored per user under `$XDG_CONFIG_HOME/airarco/pairings` (default `~/.config/airarco/pairings`) or `%LOCALAPPDATA%\AirArco\pairings`. Use **Volver a enlazar** if the display forgets the sender.
 
 For direct playback the receiver gets the media URL, including its query parameters. For a local file, AirArco opens a temporary HTTP endpoint restricted to the receiver IP and the selected file. It closes when playback ends. Only share links and files you trust the receiver to access.
+
+## Multiroom
+
+Use **Reproducir en ambos** or **Agrupar salidas** on Linux and **Varias salidas** on Windows. The tray menu also offers **Reproducir en todos**. Each destination must be accessible to the platform's audio backend. Pairing or access restrictions still apply.
+
+AirArco recognizes [AirPlay group advertisements](https://github.com/lmcgartland/airplay2-rs/blob/master/AIRPLAY_2_SPEC.md) by group UUID (`gid`). If two or more outputs match unambiguously, the panel and tray offer a shortcut with the available count and the public name when available. The shortcut selects those outputs. It does not change the receiver's own groups. You can also combine independent outputs without any group metadata.
+
+PipeWire or PulseAudio creates a temporary combined output on Linux. Windows feeds the selected senders from one WASAPI stream with a common playback timeline. Different receivers can introduce different delays. **Preferir grupos nativos** can additionally manage compatible Sonos rooms. When mixing brands, select all members of an existing Sonos group. AirArco sends one stream to its verified coordinator and a separate stream to each independent destination. A partial or inconsistent group requires a refresh or a new selection.
 
 ## Current compatibility
 
@@ -63,7 +71,7 @@ Download [airarco-windows-x86_64.zip](https://github.com/gatonaranja-labs/airarc
 
 1. Click the tray icon to discover nearby speakers. For system audio, leave **Ajustes → Fuente de audio** on **Salida predeterminada**. To isolate an application, choose an existing virtual playback device and direct that application to the same device in Windows Volume Mixer. Source selection lasts for the tray session.
 2. Click a speaker or use **Varias salidas**, select speakers, then choose **Reproducir en…**. Drag the level or click the speaker symbol to mute. Closing the popup keeps audio playing. Click **Este equipo** or use **Detener audio** in the tray menu to stop capture.
-3. **Agrupación Sonos** uses one AirPlay stream and local group controls when every selected room is identified. The first selected room normally leads. Grouping may interrupt TV sound. Stopping releases rooms added by AirArco that still belong to its group. Use **Detener y separar grupo** to retry if a room was offline. Pre-existing groups and external playback queues are not recreated.
+3. **Preferir grupos nativos** uses one AirPlay stream and local group controls when every selected room is identified. The first selected room normally leads. Grouping may interrupt TV sound. Stopping releases rooms added by AirArco that still belong to its group. Use **Detener y separar grupo** to retry if a room was offline. Pre-existing groups and external playback queues are not recreated.
 4. For tray updates, choose **Ajustes → Instalar para este usuario** once from the portable copy. AirArco copies the executable into `%LOCALAPPDATA%\Programs\AirArco` without overwriting an existing install, then restarts in the tray. Use this installed copy or enable **Iniciar con Windows**. **Búsqueda automática** checks stable GitHub releases at startup and daily. Choose **Actualizar a v…** from Settings or the right-click menu to download, verify and restart. Stop active sessions before updating. A failed launch restores the previous executable. No administrator access or GitHub login is needed.
 
 **Audio behavior.** WASAPI shares the chosen playback mix, including notifications and any calls on that output. Only selecting a receiver starts capture. The PC can still play locally. Use a silent virtual output for remote-only listening. AirArco does not install a driver, change Windows' default device or record a microphone. **Este equipo** controls the Windows default output. Exclusive or protected audio can be unavailable. An explicitly selected device that disappears is retried for ten seconds without switching to another output.
@@ -147,7 +155,7 @@ AirArco detects the running server. It tries to load RAOP discovery when the ser
 
 **Playback** — Pick an output by name, drag its slider or click its speaker to mute. Use **Reproducir en ambos** for two receivers or **Agrupar salidas** to choose a subset. Start playback in your usual application. AirArco switches the default output and moves ordinary playback streams from the previous default. Applications pinned to other devices may require manual routing. Use **Este equipo** for local playback.
 
-**Multiple receivers** — AirArco creates a temporary combined output. Synchronization depends on the audio server, receivers and network. When all selected destinations can be identified as locally controllable Sonos rooms, **Usar grupos Sonos** can use native grouping instead. This needs network metadata that is typically available with PipeWire. The agent checks the group when streaming starts. Grouping can interrupt TV audio. **Separar grupo Sonos** removes rooms that AirArco added if they still have the same coordinator. It cannot restore external sources or music queues.
+**Multiple receivers** — AirArco creates a temporary combined output. Synchronization depends on the audio server, receivers and network. When all selected destinations can be identified as locally controllable Sonos rooms, **Preferir grupos nativos** can use native grouping instead. This needs network metadata that is typically available with PipeWire. The agent checks the group when streaming starts. Grouping can interrupt TV audio. **Separar grupo** removes rooms that AirArco added if they still have the same coordinator. It cannot restore external sources or music queues.
 
 **Scope** — AirArco controls audio receivers that the selected RAOP backend can open. The RAOP audio path has separate compatibility limits. Pairing a display for video does not enable audio pairing for an unsupported speaker.
 

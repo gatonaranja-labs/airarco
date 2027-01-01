@@ -183,6 +183,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                                     video::Choice::Audio(id) => {
                                         Request::Audio(Action::Route(vec![id.clone()]))
                                     }
+                                    video::Choice::Group(ids) => {
+                                        Request::Audio(Action::Route(ids.clone()))
+                                    }
                                     video::Choice::Video(r) => Request::Video(r.clone()),
                                 }));
                             }
@@ -670,8 +673,13 @@ impl Panel {
             .child(switch("Iniciar con Windows", startup).on_click(
                 cx.listener(move |this, _, _, cx| this.send(Action::Startup(!startup), cx)),
             ))
-            .child(switch("Agrupación Sonos", native).on_click(
+            .child(switch("Preferir grupos nativos", native).on_click(
                 cx.listener(move |this, _, _, cx| this.send(Action::Native(!native), cx)),
+            ))
+            .child(text(
+                "Puedes combinar marcas. La sincronía depende de cada receptor.",
+                13.,
+                DIM,
             ))
             .child(text("Fuente de audio", 14., WHITE).font_weight(FontWeight::SEMIBOLD));
         if a.devices.iter().any(|d| d.active && d.air) {

@@ -67,6 +67,8 @@ pub enum Request {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct View {
     pub devices: Vec<Display>,
+    #[serde(default)]
+    pub groups: Vec<crate::multiroom::Hint>,
     pub selected: Option<String>,
     pub scanning: bool,
     pub active: bool,
@@ -157,7 +159,7 @@ impl Display {
     }
 }
 
-pub fn discover() -> Result<Vec<Display>> {
+fn discover() -> Result<(Vec<Display>, Vec<crate::multiroom::Hint>)> {
     #[cfg(target_os = "linux")]
     let avahi = thread::spawn(|| crate::config::run("avahi-browse", &["-rtpk", "_airplay._tcp"]));
     let found = discovery::scan(Duration::from_secs(3));
@@ -173,6 +175,7 @@ pub fn discover() -> Result<Vec<Display>> {
                 .chain(lines.lines().filter_map(avahi::parse)),
         );
     }
+    let groups = crate::multiroom::hints(&records);
     let mut devices: Vec<_> = records.into_iter().filter_map(include_display).collect();
     ensure!(
         !failed || !devices.is_empty(),
@@ -190,11 +193,12 @@ pub fn discover() -> Result<Vec<Display>> {
             d.name = format!("{} · {}", d.name, d.endpoint);
         }
     }
-    Ok(devices)
+    Ok((devices, groups))
 }
 #[derive(Clone)]
 pub enum Choice {
     Audio(String),
+    Group(Vec<String>),
     Video(Request),
 }
 
@@ -218,7 +222,8 @@ impl View {
                     display: None,
                 }),
         );
-        rows.into_iter()
+        let mut menu: Vec<_> = rows
+            .into_iter()
             .map(|row| {
                 let mut actions = Vec::new();
                 let mut label = String::new();
@@ -262,7 +267,31 @@ impl View {
                     screen: row.display.is_some(),
                 }
             })
-            .collect()
+            .collect();
+        let all: Vec<_> = devices
+            .iter()
+            .filter(|d| d.air)
+            .map(|d| d.id.clone())
+            .collect();
+        if all.len() > 1 {
+            let mut covered = false;
+            for group in crate::multiroom::shortcuts(devices, &self.groups) {
+                covered |= group.ids.len() == all.len();
+                menu.push(MenuDevice {
+                    label: format!("Grupo · {}", group.label),
+                    screen: false,
+                    actions: vec![("Reproducir", Choice::Group(group.ids))],
+                });
+            }
+            if !covered {
+                menu.push(MenuDevice {
+                    label: "Reproducir en todos".into(),
+                    screen: false,
+                    actions: vec![("Reproducir", Choice::Group(all))],
+                });
+            }
+        }
+        menu
     }
 }
 
@@ -425,8 +454,12 @@ impl Controller {
                 thread::spawn(move || {
                     let result = discover();
                     me.change(|v| match result {
-                        Ok(devices) => v.replace(devices),
+                        Ok((devices, groups)) => {
+                            v.groups = groups;
+                            v.replace(devices)
+                        }
                         Err(_) => {
+                            v.groups.clear();
                             v.scanning = false;
                             v.warning = Some("No se pudo buscar pantallas en la red local.".into());
                         }
@@ -615,7 +648,7 @@ fn open_share_page(url: String) -> Result<std::sync::mpsc::Receiver<bool>> {
 
 // Commands are also useful on Linux desktops without a notification area.
 pub fn command(args: &[String]) -> Result<()> {
-    let devices = discover()?;
+    let (devices, _) = discover()?;
     if args[0] == "video-list" {
         println!("{}", serde_json::to_string_pretty(&devices)?);
         return Ok(());

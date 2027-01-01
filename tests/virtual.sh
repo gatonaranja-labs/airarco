@@ -24,6 +24,7 @@ if [[ ${AIRARCO_SERVER:-pipewire} == pulse ]]; then
   sleep .6
   a=raop_output.A.local
   b=raop_output.B.local
+  c=raop_output.C.local
 else
   pipewire >"$root/server.log" 2>&1 & pids+=("$!")
   sleep .4
@@ -34,6 +35,7 @@ else
   sleep .75
   a=raop_sink.A.local.192.0.2.1.7000
   b=raop_sink.B.local.192.0.2.2.7000
+  c=raop_sink.C.local.192.0.2.3.7000
 fi
 if ! pactl info >/dev/null; then cat "$root/server.log"; exit 1; fi
 for name in pc "$a" "$b"; do pactl load-module module-null-sink "sink_name=$name" >/dev/null; done
@@ -69,6 +71,10 @@ check_route "$a"
 check_route "$a" "$b"
 check_route "$b" "$a"
 "$exe" status | jq -e '.mixed'
+pactl load-module module-null-sink "sink_name=$c" >/dev/null
+sleep .4
+check_route "$b" "$a" "$c"
+check_route "$c" "$a"
 check_route "$b"
 check_route pc
 "$exe" volume "$b" 29

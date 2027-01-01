@@ -19,6 +19,48 @@ impl Panel {
             } else if !video.active && !video.status.is_empty() {
                 list = list.child(text(video.status.clone(), 13., ACCENT));
             }
+            for (index, group) in crate::multiroom::shortcuts(devices, &video.groups)
+                .into_iter()
+                .enumerate()
+            {
+                let active = devices.iter().filter(|d| d.air && d.active).count()
+                    == group.ids.len()
+                    && group
+                        .ids
+                        .iter()
+                        .all(|id| devices.iter().any(|d| d.id == *id && d.active));
+                list = list.child(
+                    row()
+                        .id(("multiroom", index))
+                        .w_full()
+                        .px(px(13.))
+                        .h(px(40.))
+                        .flex_shrink_0()
+                        .gap(px(9.))
+                        .rounded_full()
+                        .bg(rgba(0xffffff14))
+                        .border_1()
+                        .border_color(rgba(0xffffff25))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgba(0xffffff24)))
+                        .child(icon("group", 18., ACCENT))
+                        .child(
+                            text(group.label, 14., if active { ACCENT } else { WHITE })
+                                .flex_1()
+                                .truncate(),
+                        )
+                        .when(active, |el| el.child(icon("check", 16., ACCENT)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !active {
+                                #[cfg(windows)]
+                                let action = Action::Route(group.ids.clone());
+                                #[cfg(target_os = "linux")]
+                                let action = Action::Route(group.ids.clone(), this.native);
+                                this.send(action, cx);
+                            }
+                        })),
+                );
+            }
         }
         let mut rows = video.destinations(devices);
         rows.sort_by_key(|row| {

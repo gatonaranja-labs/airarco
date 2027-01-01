@@ -35,7 +35,7 @@ pub(super) fn parse(line: &str) -> Option<Receiver> {
         false,
         |k| txt(k).and_then(decoded),
     )?;
-    record.supports_video().then_some(record)
+    (record.supports_video() || record.group.is_some()).then_some(record)
 }
 
 #[cfg(test)]

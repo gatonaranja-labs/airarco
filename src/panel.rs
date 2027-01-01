@@ -265,16 +265,21 @@ impl Panel {
             list = list.child(
                 pill(
                     if self.status.managed {
-                        "Separar grupo Sonos"
+                        "Separar grupo"
                     } else {
-                        "Dejar de duplicar"
+                        "Detener multiroom"
                     },
                     false,
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
                     if this.status.managed {
                         this.send(Action::Release, cx);
-                    } else if let Some(d) = this.status.devices.iter().find(|d| d.active || !d.air)
+                    } else if let Some(d) = this
+                        .status
+                        .devices
+                        .iter()
+                        .find(|d| !d.air)
+                        .or_else(|| this.status.devices.iter().find(|d| d.active))
                     {
                         this.send(Action::Route(vec![d.id.clone()], false), cx);
                     }
@@ -445,17 +450,19 @@ impl Panel {
                     },
                 )),
             )
-            .child(switch("Usar grupos Sonos", native).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    match config::prefer_native(!native) {
-                        Ok(()) => this.native = !native,
-                        Err(e) => this.notice = Some(e.to_string()),
-                    }
-                    cx.notify();
-                },
-            )));
+            .child(
+                switch("Preferir grupos nativos", native).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        match config::prefer_native(!native) {
+                            Ok(()) => this.native = !native,
+                            Err(e) => this.notice = Some(e.to_string()),
+                        }
+                        cx.notify();
+                    },
+                )),
+            );
         list = list.child(text(
-            "Con otras marcas, el sistema duplica el audio. La sincronía depende de cada receptor.",
+            "Puedes combinar marcas. La sincronía depende de cada receptor.",
             13.,
             DIM,
         ));

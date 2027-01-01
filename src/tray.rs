@@ -115,6 +115,9 @@ impl ksni::Tray for Tray {
                 };
                 entries.push(match action {
                     video::Choice::Audio(id) => Self::action(title, Action::Route(vec![id], true)),
+                    video::Choice::Group(ids) => {
+                        Self::action(title, Action::Route(ids, config::native_groups()))
+                    }
                     video::Choice::Video(request) => StandardItem {
                         label: title,
                         activate: Box::new(move |t: &mut Self| {
@@ -140,16 +143,19 @@ impl ksni::Tray for Tray {
                 items.extend(entries);
             }
         }
-        let air = self.status.air();
         if self.status.managed {
-            items.push(Self::action("Separar grupo Sonos".into(), Action::Release));
-        } else if air.len() > 1 {
+            items.push(Self::action("Separar grupo".into(), Action::Release));
+        } else if self.status.mixed
+            && let Some(output) = self
+                .status
+                .devices
+                .iter()
+                .find(|d| !d.air)
+                .or_else(|| self.status.devices.iter().find(|d| d.active))
+        {
             items.push(Self::action(
-                "Reproducir en todos".into(),
-                Action::Route(
-                    air.iter().map(|d| d.id.clone()).collect(),
-                    config::native_groups(),
-                ),
+                "Detener multiroom".into(),
+                Action::Route(vec![output.id.clone()], false),
             ));
         }
         items.push(MenuItem::Separator);
@@ -465,7 +471,9 @@ pub fn run(launch: Launch) -> Result<()> {
             }
             Ok(Event::Video(request)) => sender.request(request),
             Ok(Event::VideoState(state)) => {
-                if (video.active != state.active || video.devices != state.devices)
+                if (video.active != state.active
+                    || video.devices != state.devices
+                    || video.groups != state.groups)
                     && let Some(handle) = &handle
                 {
                     handle.update(|t| t.video = state.clone());

@@ -222,10 +222,10 @@ pub fn status(diagnostics: bool) -> Result<Status> {
     sonos::enrich(&mut devices);
     let members = devices
         .iter()
-        .find(|d| d.id == default)
-        .and_then(|d| d.room.clone())
-        .map(|r| r.members)
-        .unwrap_or_default();
+        .filter(|d| d.id == default || mix.is_some_and(|(_, ids)| ids.contains(&d.id)))
+        .filter_map(|d| d.room.as_ref())
+        .flat_map(|r| r.members.iter().cloned())
+        .collect::<Vec<_>>();
     for d in &mut devices {
         d.active = d.id == default
             || mix.is_some_and(|(_, ids)| ids.contains(&d.id))
@@ -343,56 +343,40 @@ fn route(ids: &[String], native: bool) -> Result<String> {
         }
         sonos::enrich(&mut devices);
     }
-    let mut group = ids
+    let selected = ids
         .iter()
         .map(|id| devices.iter().find(|d| d.id == *id).unwrap())
+        .collect();
+    let plan = crate::multiroom::plan(selected, native, Some(&old))?;
+    let outputs = plan
+        .outputs
+        .iter()
+        .map(|d| d.id.clone())
         .collect::<Vec<_>>();
-    let use_sonos = native && ids.len() > 1 && group.iter().all(|d| d.room.is_some());
-    let mut target = ids[0].clone();
     let mut created = None;
-    if use_sonos {
-        let primary = group
-            .iter()
-            .position(|d| {
-                d.room
-                    .as_ref()
-                    .is_some_and(|r| r.id == r.leader && r.members.len() > 1)
-            })
-            .or_else(|| group.iter().position(|d| d.id == old));
-        if let Some(i) = primary {
-            group.swap(0, i);
+    let target = if outputs.len() > 1 {
+        let name = mix_name(&outputs);
+        if !old_mixes.contains_key(&name) {
+            created = Some(create_mix(&outputs, &name, server)?);
         }
-        sonos::validate(&group)?;
-        target = group[0].id.clone();
-    } else if ids.len() > 1 {
-        ensure!(
-            !group
-                .iter()
-                .any(|d| d.room.as_ref().is_some_and(|r| r.members.len() > 1)),
-            "Separa el grupo Sonos antes de duplicar el audio."
-        );
-        target = mix_name(ids);
-        if !old_mixes.contains_key(&target) {
-            created = Some(create_mix(ids, &target, server)?);
-        }
-    }
+        name
+    } else {
+        outputs[0].clone()
+    };
     let change = || -> Result<()> {
         // Align dormant RAOP volume with the room before starting a new stream.
-        for d in group
-            .iter()
-            .filter(|d| d.hardware && !d.running && (!use_sonos || d.id == target))
-        {
+        for d in plan.outputs.iter().filter(|d| d.hardware && !d.running) {
             sink_level(&d.id, false, d.volume)?;
             sink_level(&d.id, true, d.muted as u8)?;
         }
         switch(&target)?;
-        if use_sonos {
-            sonos::join(&group)?;
+        if let Some(group) = &plan.join {
+            sonos::join(group)?;
         }
         Ok(())
     };
     if let Err(e) = change() {
-        if use_sonos {
+        if plan.join.is_some() {
             let _ = sonos::release(&devices);
         }
         if !old.is_empty() && old != target {
@@ -408,10 +392,10 @@ fn route(ids: &[String], native: bool) -> Result<String> {
             unload(&mid);
         }
     }
-    Ok(if use_sonos {
-        "Grupo Sonos activo"
+    Ok(if plan.join.is_some() {
+        "Grupo nativo activo"
     } else if ids.len() > 1 {
-        "Salida múltiple activa"
+        "Multiroom activo"
     } else {
         "Salida seleccionada"
     }

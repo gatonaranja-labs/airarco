@@ -18,6 +18,7 @@ pub struct Receiver {
     pub model: String,
     pub addr: SocketAddr,
     pub mac: String,
+    pub group: Option<crate::multiroom::Group>,
     pub features: Features,
     pub raop: bool,
     // Keep the RAOP endpoint separate. Dual-service receivers often expose
@@ -94,6 +95,7 @@ impl Receiver {
             model: txt("model").or_else(|| txt("am")).unwrap_or_default(),
             addr,
             mac,
+            group: crate::multiroom::Group::parse(&txt),
             features,
             raop,
             classic,
@@ -160,6 +162,9 @@ pub fn combine(records: impl IntoIterator<Item = Receiver>) -> Vec<Receiver> {
             }
             if old.model.is_empty() {
                 old.model = r.model;
+            }
+            if old.group.is_none() {
+                old.group = r.group;
             }
             old.classic = old.classic.or(r.classic);
             if r.raop {
