@@ -35,7 +35,7 @@ for _ in {1..40}; do if [[ -s $root/port ]]; then break; fi; sleep .1; done
 export AIRARCO_VIDEO_URL
 AIRARCO_VIDEO_URL="http://127.0.0.1:$(cat "$root/port")/clip.mp4"
 if [[ -n ${AIRARCO_TEST_BIN:-} ]]; then
-  "$AIRARCO_TEST_BIN" video:: --ignored --skip output_monitor_captures_only_the_test_sink --test-threads=1
+  "$AIRARCO_TEST_BIN" video:: --ignored --skip video::output::tests:: --test-threads=1
 else
-  cargo test --locked "$@" video:: -- --ignored --skip output_monitor_captures_only_the_test_sink --test-threads=1
+  cargo test --locked "$@" video:: -- --ignored --skip video::output::tests:: --test-threads=1
 fi

@@ -47,15 +47,25 @@ if [[ $a == raop_output.* ]]; then expected=PulseAudio; fi
 "$exe" status | jq -e --arg server "$expected" '.setup.server == $server and ([.devices[]|select(.air)] | length == 2)'
 echo "Testing $expected"
 if [[ -n ${AIRARCO_MONITOR_TEST:-} ]]; then
-  # A private playback mix, never the user's microphone or desktop.
-  python3 -c 'import sys;sys.stdout.buffer.write(bytes([0,4,0,4,0,252,0,252])*44100*3)' >"$root/pulse.raw"
-  pacat -p --device=pc --format=s16le --rate=44100 --channels=2 <"$root/pulse.raw" & tone=$!
+  # Test the external default change without disrupting the playback fixture.
+  export AIRARCO_TEST_MONITOR="$root"
+  AIRARCO_TEST_OTHER="$a" "$AIRARCO_MONITOR_TEST" --ignored cast_stop_respects_external_output
+  [[ $(pactl get-default-sink) == pc ]]
+  # A 441 Hz stereo tone survives rate conversion between 44.1 and 48 kHz.
+  # The old alternating samples sat exactly at the Nyquist frequency.
+  python3 - <<'PY' >"$root/pulse.raw"
+import math, struct, sys
+cycle = [round(1024 * math.sin(2 * math.pi * n / 100)) for n in range(100)]
+sys.stdout.buffer.write(b''.join(struct.pack('<hh', v, v) for v in cycle) * 441 * 8)
+PY
+  pacat -p --client-name=AirArcoMonitorTest --format=s16le --rate=44100 --channels=2 <"$root/pulse.raw" & tone=$!
   pids+=("$tone")
   sleep .4
-  AIRARCO_TEST_MONITOR="$root" AIRARCO_TEST_OTHER="$a" "$AIRARCO_MONITOR_TEST" --ignored output_monitor_captures_only_the_test_sink
+  local_sink=$(pactl -f json list sinks | jq '.[]|select(.name=="pc")|.index')
+  pactl -f json list sink-inputs | jq -e --argjson n "$local_sink" 'map(.sink)==[$n]'
+  "$AIRARCO_MONITOR_TEST" --ignored output_monitor_captures_only_the_test_sink
   sleep .2
   [[ $(pactl get-default-sink) == pc ]]
-  local_sink=$(pactl -f json list sinks | jq '.[]|select(.name=="pc")|.index')
   pactl -f json list sink-inputs | jq -e --argjson n "$local_sink" 'map(.sink)==[$n]'
   wait "$tone"
   if grep -q 'airarco_cast_' < <(pactl list short modules); then exit 1; fi

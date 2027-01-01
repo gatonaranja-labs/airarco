@@ -169,16 +169,21 @@ impl AudioOnly {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
-    #[test]
-    #[ignore = "requires the private audio server in tests/virtual.sh"]
-    fn output_monitor_captures_only_the_test_sink() -> Result<()> {
+    use crate::config::run;
+    fn private_server() -> Result<()> {
         let root = std::env::var("XDG_RUNTIME_DIR")?;
         assert_eq!(
             std::env::var("PULSE_SERVER")?,
             format!("unix:{root}/pulse/native")
         );
         assert_eq!(std::env::var("AIRARCO_TEST_MONITOR")?, root);
-        use crate::config::run;
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires the private audio server in tests/virtual.sh"]
+    fn cast_stop_respects_external_output() -> Result<()> {
+        private_server()?;
         let previous = run("pactl", &["get-default-sink"])?;
         let other = std::env::var("AIRARCO_TEST_OTHER")?;
         // Stop must respect an explicit change made outside AirArco.
@@ -190,6 +195,13 @@ mod tests {
             assert_eq!(run("pactl", &["get-default-sink"])?, other);
             run("pactl", &["set-default-sink", &previous])?;
         }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires the private audio server in tests/virtual.sh"]
+    fn output_monitor_captures_only_the_test_sink() -> Result<()> {
+        private_server()?;
         let mut output = Output::open()?;
         let sink = run("pactl", &["get-default-sink"])?;
         assert!(sink.starts_with("airarco_cast_"));
