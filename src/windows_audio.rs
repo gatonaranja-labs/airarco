@@ -2,6 +2,7 @@
 //! the tray, and only an explicit Route command starts capturing audio.
 use crate::{
     device::Device,
+    discovery,
     sender::{self, Session, Target},
     sonos, windows_capture as capture,
 };
@@ -10,7 +11,6 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     env, fs,
-    net::SocketAddr,
     path::{Path, PathBuf},
     sync::{
         Arc, OnceLock,
@@ -61,6 +61,7 @@ pub struct View {
     pub native: bool,
     pub managed: bool,
     pub busy: bool,
+    pub connecting: Vec<String>,
     pub scanning: bool,
     pub startup: bool,
     pub sources: Vec<(String, String)>,
@@ -68,76 +69,53 @@ pub struct View {
     pub warning: Option<String>,
 }
 
+#[derive(Clone)]
+struct Speaker {
+    target: Target,
+    identity: Option<crate::video::Display>,
+}
+
 struct Discovery {
-    speakers: Vec<(Device, Target)>,
+    speakers: Vec<(Device, Speaker)>,
     sources: Vec<(String, String)>,
 }
 
-fn receiver(d: &tvpipe::Device) -> Option<(Device, Target)> {
-    let service = d.airplay.as_ref().or(d.raop.as_ref())?;
-    let advertised_audio = service
-        .features
-        .as_deref()
-        .and_then(|bits| {
-            let low = bits.split(',').next()?.trim_start_matches("0x");
-            u32::from_str_radix(low, 16).ok()
-        })
-        .is_some_and(|bits| bits & (1 << 9) != 0);
-    if d.raop.is_none() && !advertised_audio
-        || d.name.is_empty()
-        || d.name.chars().any(char::is_control)
-    {
-        return None;
-    }
-    let addr: SocketAddr = service.endpoint.address.parse().ok()?;
-    let SocketAddr::V4(v4) = addr else {
+fn receiver(d: &discovery::Receiver) -> Option<(Device, Speaker)> {
+    let (endpoint, modern) = d.audio_endpoint()?;
+    let std::net::SocketAddr::V4(addr) = endpoint else {
         return None;
     };
-    let ip = *v4.ip();
-    if addr.port() == 0 || !(ip.is_private() || ip.is_link_local()) {
-        return None;
-    }
-    let label = d
-        .raop
-        .as_ref()
-        .and_then(|r| r.endpoint.instance.split_once('@'))
-        .map(|x| x.0);
-    let mac = label
-        .or(service.deviceid.as_deref())
-        .unwrap_or_default()
-        .replace([':', '-'], "")
-        .to_ascii_uppercase();
-    let mac = if mac.len() == 12 && mac.bytes().all(|c| c.is_ascii_hexdigit()) {
-        mac
-    } else {
-        String::new()
-    };
-    let id = if mac.is_empty() {
+    let id = if d.mac.is_empty() {
         addr.to_string()
     } else {
-        mac.clone()
+        d.mac.clone()
     };
+    let identity = modern.then(|| crate::video::Display::for_audio(d, endpoint, &id));
     Some((
         Device {
+            needs_pairing: identity.as_ref().is_some_and(|i| i.pin && !i.paired),
             id,
             title: d.name.clone(),
             air: true,
-            ip: Some(ip),
-            mac,
-            model: d.model.clone().unwrap_or_default(),
+            ip: Some(*addr.ip()),
+            mac: d.mac.clone(),
+            model: d.model.clone(),
             volume: 100,
             ..Device::default()
         },
-        Target {
-            addr,
-            modern: d.airplay.is_some(),
+        Speaker {
+            target: Target {
+                addr: endpoint,
+                modern,
+            },
+            identity,
         },
     ))
 }
 
 fn discover() -> Result<Discovery> {
-    let found = tvpipe::discover_with(&tvpipe::Options::new(), Duration::from_secs(3))
-        .context("No se pudo buscar altavoces AirPlay.")?;
+    let found =
+        discovery::scan(Duration::from_secs(3)).context("No se pudo buscar altavoces AirPlay.")?;
     let mut speakers: Vec<_> = found.iter().filter_map(receiver).collect();
     let mut seen = HashSet::new();
     speakers.retain(|(d, _)| seen.insert(d.id.clone()));
@@ -251,7 +229,8 @@ enum Message {
 struct Worker {
     tx: mpsc::Sender<Message>,
     view: View,
-    targets: HashMap<String, Target>,
+    targets: HashMap<String, Speaker>,
+    shutdown: Arc<AtomicBool>,
     playback: Option<Playback>,
     generation: u64,
 }
@@ -287,7 +266,7 @@ impl Worker {
                 && let Some(t) = self.targets.get(&d.id)
             {
                 devices.push(d.clone());
-                targets.insert(d.id.clone(), *t);
+                targets.insert(d.id.clone(), t.clone());
             }
         }
         self.view.sources = found.sources;
@@ -299,6 +278,9 @@ impl Worker {
         self.generation += 1;
         if let Some(p) = self.playback.take() {
             p.finish();
+            if let Some(device) = self.view.devices.iter_mut().find(|d| !d.air) {
+                *device = local();
+            }
         }
         if sonos::managed() {
             sonos::enrich(&mut self.view.devices);
@@ -329,39 +311,36 @@ impl Worker {
         let mut devices = self.view.devices.clone();
         devices.retain(|d| ids.contains(&d.id));
         sonos::enrich(&mut devices);
-        let mut group: Vec<_> = ids
+        let selected = ids
             .iter()
-            .map(|id| devices.iter().find(|d| &d.id == id).unwrap())
-            .collect();
-        let native = self.view.native && group.len() > 1 && group.iter().all(|d| d.room.is_some());
-        if native {
-            if let Some(i) = group.iter().position(|d| {
-                d.room
-                    .as_ref()
-                    .is_some_and(|r| r.members.len() > 1 && r.leader == r.id)
-            }) {
-                group.swap(0, i);
-                ids.swap(0, i);
-            }
-            sonos::validate(&group)?;
-        } else if group.len() > 1 {
-            ensure!(
-                !group
+            .map(|id| {
+                devices
                     .iter()
-                    .any(|d| d.room.as_ref().is_some_and(|r| r.members.len() > 1)),
-                "Separa el grupo Sonos antes de duplicar el audio."
-            );
+                    .find(|d| &d.id == id)
+                    .context("Salida no disponible.")
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let plan = crate::multiroom::plan(selected, self.view.native, None)?;
+        if let Some(group) = &plan.join {
+            ids = group.iter().map(|d| d.id.clone()).collect();
         }
         let mut levels = HashMap::new();
         let base = sender::origin();
         let streams: Streams = thread::scope(|scope| -> Result<_> {
             let mut jobs = Vec::new();
-            for d in group.iter().take(if native { 1 } else { group.len() }) {
-                let target = self.targets[&d.id];
+            for d in &plan.outputs {
+                let speaker = &self.targets[&d.id];
+                // Keep concurrent connections, but never show competing PIN prompts.
+                let verified = if let Some(identity) = &speaker.identity {
+                    identity.audio_channel(&self.shutdown)?
+                } else {
+                    None
+                };
+                let target = speaker.target;
                 let level = Arc::new(AtomicU8::new(gain(d)));
                 levels.insert(d.id.clone(), level.clone());
                 jobs.push(scope.spawn(move || -> Result<_> {
-                    let session = Session::connect(target, base)
+                    let session = Session::connect(target, base, verified)
                         .with_context(|| format!("No se pudo conectar a {}.", d.title))?;
                     Ok((session, level))
                 }));
@@ -370,7 +349,14 @@ impl Worker {
                 .map(|job| job.join().expect("sender thread"))
                 .collect()
         })?;
-        if native && let Err(err) = sonos::join(&group) {
+        for device in &mut self.view.devices {
+            if levels.contains_key(&device.id) {
+                device.needs_pairing = false;
+            }
+        }
+        if let Some(group) = &plan.join
+            && let Err(err) = sonos::join(group)
+        {
             let _ = sonos::release(&devices);
             return Err(err);
         }
@@ -394,7 +380,7 @@ impl Worker {
             levels,
             ids,
         });
-        if native {
+        if plan.join.is_some() {
             let tx = self.tx.clone();
             thread::spawn(move || {
                 thread::sleep(Duration::from_secs(5));
@@ -496,6 +482,7 @@ impl Worker {
 }
 
 pub struct Controller {
+    shutdown: Arc<AtomicBool>,
     tx: mpsc::Sender<Message>,
     task: thread::JoinHandle<()>,
 }
@@ -509,8 +496,11 @@ impl Controller {
         let _ = DATA.set(data.join("AirArco"));
         let (tx, rx) = mpsc::channel();
         let input = tx.clone();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let cancelled = shutdown.clone();
         let task = thread::spawn(move || {
             let mut worker = Worker {
+                shutdown: cancelled,
                 tx: input,
                 targets: HashMap::new(),
                 playback: None,
@@ -527,19 +517,32 @@ impl Controller {
             };
             worker.mark_active();
             report(worker.view.clone());
-            while let Ok(msg) = rx.recv() {
+            let mut deferred = None;
+            while let Some(msg) = deferred.take().or_else(|| rx.recv().ok()) {
+                let msg = crate::device::latest_level(msg, &rx, &mut deferred, |msg| match msg {
+                    Message::Command(Action::Volume(id, _)) => Some(id),
+                    _ => None,
+                });
                 if matches!(msg, Message::Quit) {
                     break;
                 }
-                if matches!(&msg, Message::Command(a) if !matches!(a, Action::Refresh)) {
+                if let Message::Command(a) = &msg
+                    && !matches!(a, Action::Refresh)
+                {
                     worker.view.warning = None;
-                    worker.view.busy = true;
-                    report(worker.view.clone());
+                    if !matches!(a, Action::Volume(..)) {
+                        if let Action::Route(ids) = a {
+                            worker.view.connecting.clone_from(ids);
+                        }
+                        worker.view.busy = true;
+                        report(worker.view.clone());
+                    }
                 }
                 if let Err(err) = worker.handle(msg) {
                     worker.view.warning = Some(err.to_string());
                 }
                 worker.view.busy = false;
+                worker.view.connecting.clear();
                 worker.mark_active();
                 report(worker.view.clone());
             }
@@ -547,12 +550,13 @@ impl Controller {
                 let _ = worker.stop();
             }
         });
-        Ok(Self { tx, task })
+        Ok(Self { tx, task, shutdown })
     }
     pub fn request(&self, a: Action) {
         let _ = self.tx.send(Message::Command(a));
     }
     pub fn shutdown(self) {
+        self.shutdown.store(true, Ordering::Release);
         let _ = self.tx.send(Message::Quit);
         let _ = self.task.join();
     }
@@ -561,44 +565,46 @@ impl Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
-
-    fn advertisement(ip: &str, ap2: bool, legacy: bool, features: &str) -> tvpipe::Device {
-        let mut info = json!({"name":"Room","model":"Sonos","addresses":[ip]});
-        for (name, port, instance, enabled) in [
-            ("airplay", 7000, "Room", ap2),
-            ("raop", 5000, "aabbccddeeff@Room", legacy),
-        ] {
-            if enabled {
-                info[name] = json!({
-                    "host":"Room.local","instance":instance,"port":port,
-                    "address":format!("{ip}:{port}"), "features":features,
-                    "deviceid":"aa:bb:cc:dd:ee:ff"
-                });
-            }
+    #[test]
+    fn selects_the_advertised_audio_protocol() {
+        for legacy in [true, false] {
+            let d = discovery::Receiver::parse(
+                "Room",
+                "192.168.1.4:7000".parse().unwrap(),
+                legacy,
+                |k| (k == "features").then(|| "0x200".into()),
+            )
+            .unwrap();
+            assert_eq!(receiver(&d).unwrap().1.target.modern, !legacy);
+            assert!(
+                receiver(&discovery::Receiver {
+                    restricted: true,
+                    ..d
+                })
+                .is_none()
+            );
         }
-        tvpipe::Device::from_json(&info.to_string()).unwrap()
     }
 
     #[test]
-    fn combined_advertisement_has_one_room_and_prefers_encrypted_audio() {
-        let ip = "192.168.1.4";
-        let (room, dest) = receiver(&advertisement(ip, true, true, "0x200,0x0")).unwrap();
-        assert_eq!(room.mac, "AABBCCDDEEFF");
-        assert!(dest.modern);
-        assert_eq!(dest.addr.port(), 7000);
-        let (speaker, classic) = receiver(&advertisement(ip, false, true, "")).unwrap();
-        assert_eq!(room.id, speaker.id);
-        assert!(!classic.modern);
-        assert_eq!(classic.addr.port(), 5000);
-        assert!(receiver(&advertisement(ip, true, false, "0x200,0x0")).is_some());
-    }
-
-    #[test]
-    fn ignores_video_only_and_off_network_endpoints() {
-        assert!(receiver(&advertisement("192.168.1.4", true, false, "0x80")).is_none());
-        assert!(receiver(&advertisement("203.0.113.3", true, true, "0x200")).is_none());
-        assert!(receiver(&advertisement("127.0.0.1", false, true, "")).is_none());
+    fn protected_audio_and_video_use_the_same_identity() {
+        let r = discovery::Receiver::parse(
+            "Living room",
+            "192.168.2.3:7000".parse().unwrap(),
+            false,
+            |key| match key {
+                "features" => Some("0x280,0x10000".into()),
+                "deviceid" => Some("AA:BB:CC:DD:EE:FF".into()),
+                "pin" => Some("1".into()),
+                _ => None,
+            },
+        )
+        .unwrap();
+        let (device, speaker) = receiver(&r).unwrap();
+        let identity = speaker.identity.unwrap();
+        assert!(identity.pin && speaker.target.modern);
+        assert_eq!(device.needs_pairing, !identity.paired);
+        assert_eq!(identity.id, "hap-AABBCCDDEEFF");
     }
 
     #[test]

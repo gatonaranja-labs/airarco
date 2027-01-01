@@ -9,13 +9,15 @@ mod brand;
 #[cfg(target_os = "linux")]
 mod config;
 mod device;
+mod discovery;
+mod multiroom;
 #[cfg(target_os = "linux")]
 mod panel;
 #[cfg(target_os = "linux")]
 mod platform;
 #[cfg(target_os = "linux")]
 mod popup;
-#[cfg(any(windows, test))]
+mod realtime;
 mod sender;
 mod sonos;
 #[cfg(target_os = "linux")]
@@ -25,7 +27,7 @@ mod update;
 mod video;
 #[cfg(windows)]
 mod windows;
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 mod windows_capture;
 use anyhow::Result;
 #[cfg(target_os = "linux")]
@@ -35,7 +37,8 @@ use audio::Action;
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        Some("video-list" | "cast" | "pair" | "mirror") => return video::command(&args),
+        Some("--prompt") => return video::prompt::run(),
+        Some("video-list" | "cast" | "pair" | "mirror" | "sync") => return video::command(&args),
         #[cfg(windows)]
         Some("--apply-update") => return update::apply_update(),
         Some("--check-updates") => return update::check_cli(),

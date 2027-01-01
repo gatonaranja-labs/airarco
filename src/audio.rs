@@ -67,8 +67,11 @@ fn describe(s: &Value, info: &Value) -> Option<Device> {
     let air = name.starts_with("raop_sink.")
         || name.starts_with("raop_output.")
         || p["sess.media"] == "raop"
+        || p["device.api"] == "raop"
+        || p["raop.ip"].is_string()
         || strv(&s["driver"]).starts_with("module-raop-sink");
-    if name.starts_with(PREFIX)
+    if name.starts_with(CAST_PREFIX)
+        || name.starts_with(PREFIX)
         || (!air
             && (matches!(name, "auto_null" | "dummy_output")
                 || p["node.virtual"] == "true"
@@ -94,13 +97,20 @@ fn describe(s: &Value, info: &Value) -> Option<Device> {
         running: s["state"] == "RUNNING",
         volume: ((volume * 100 + 32768) / 65536).min(100) as u8,
         muted: s["mute"] == true,
+        server_volume: s["flags"]
+            .as_array()
+            .is_some_and(|flags| flags.iter().any(|flag| flag == "HW_VOLUME_CTRL")),
         ..Default::default()
     };
     if air {
-        d.ip = strv(&info["raop.ip"]).parse().ok();
+        d.ip = strv(&info["raop.ip"])
+            .parse()
+            .ok()
+            .or_else(|| strv(&p["raop.ip"]).parse().ok());
         d.model = info["device.model"]
             .as_str()
             .or_else(|| p["device.model"].as_str())
+            .or_else(|| p["device.product.name"].as_str())
             .unwrap_or_default()
             .into();
         if d.ip.is_none() {
@@ -108,7 +118,9 @@ fn describe(s: &Value, info: &Value) -> Option<Device> {
                 .split(['[', ']', ':'])
                 .find_map(|part| part.parse().ok());
         }
-        let host = strv(&info["raop.hostname"])
+        let host = info["raop.hostname"]
+            .as_str()
+            .unwrap_or_else(|| strv(&p["raop.hostname"]))
             .trim_end_matches('.')
             .to_ascii_uppercase();
         if let Some(mac) = host
@@ -214,10 +226,10 @@ pub fn status(diagnostics: bool) -> Result<Status> {
     sonos::enrich(&mut devices);
     let members = devices
         .iter()
-        .find(|d| d.id == default)
-        .and_then(|d| d.room.clone())
-        .map(|r| r.members)
-        .unwrap_or_default();
+        .filter(|d| d.id == default || mix.is_some_and(|(_, ids)| ids.contains(&d.id)))
+        .filter_map(|d| d.room.as_ref())
+        .flat_map(|r| r.members.iter().cloned())
+        .collect::<Vec<_>>();
     for d in &mut devices {
         d.active = d.id == default
             || mix.is_some_and(|(_, ids)| ids.contains(&d.id))
@@ -245,8 +257,181 @@ fn normal_stream(s: &Value) -> bool {
             "filter" | "production" | "phone"
         )
 }
+const CAST_PREFIX: &str = "airarco_cast_";
+
+/// The only destination of the redirected playback streams is a temporary
+/// sink. Capture its monitor explicitly so a default change cannot cause echo.
+pub(crate) struct CastRoute {
+    previous: String,
+    sink: String,
+    module: String,
+}
+
+impl CastRoute {
+    pub(crate) fn open() -> Result<Self> {
+        let _lock = audio_lock()?;
+        let previous = run("pactl", &["get-default-sink"])?;
+        ensure!(
+            !previous.is_empty() && !previous.starts_with(CAST_PREFIX),
+            "Ya se está enviando audio a otra pantalla."
+        );
+        let sink = format!("{CAST_PREFIX}{}", uuid::Uuid::new_v4().simple());
+        let name = format!("sink_name={sink}");
+        let mut args = vec![
+            "load-module",
+            "module-null-sink",
+            &name,
+            "rate=44100",
+            "channels=2",
+            "sink_properties=device.description=AirArco_TV",
+        ];
+        // Native PulseAudio may buffer up to two seconds for rewinds. The
+        // monitor feeds a live stream, so request low latency when available.
+        let module = if matches!(AudioServer::detect(), AudioServer::PulseAudio) {
+            args.push("norewinds=true");
+            run("pactl", &args).or_else(|_| {
+                // Older modules reject the extra option.
+                args.pop();
+                run("pactl", &args)
+            })
+        } else {
+            run("pactl", &args)
+        }
+        .context("El servidor de audio no permite crear una salida exclusiva para la TV.")?;
+        let route = Self {
+            previous,
+            sink,
+            module,
+        };
+        let result = route.activate();
+        drop(_lock);
+        result?;
+        Ok(route)
+    }
+    fn activate(&self) -> Result<()> {
+        for _ in 0..25 {
+            let sinks = pulse("sinks")?;
+            if sinks.iter().any(|s| s["name"] == self.sink) {
+                let current = default_sink();
+                ensure!(
+                    current == self.previous || current == self.sink,
+                    "La salida de audio cambió durante la conexión."
+                );
+                // A server can select the newly loaded sink automatically.
+                switch_from(&self.previous, &self.sink, true)?;
+                ensure!(
+                    default_sink() == self.sink,
+                    "No se pudo redirigir el audio a la TV."
+                );
+                return Ok(());
+            }
+            sleep(Duration::from_millis(40));
+        }
+        bail!("No se pudo preparar la salida exclusiva para la TV.")
+    }
+    pub(crate) fn monitor(&self) -> String {
+        format!("{}.monitor", self.sink)
+    }
+}
+
+// A successful move request is asynchronous on PipeWire. Keep the temporary
+// sink alive until the player's links have moved, including when waking a
+// suspended hardware output. Track the client as well as the stream index.
+struct ReturningPlayers {
+    sink: u64,
+    players: Vec<(u64, Option<u64>)>,
+}
+
+impl ReturningPlayers {
+    fn snapshot(name: &str) -> Result<Self> {
+        let sink = pulse("sinks")?
+            .iter()
+            .find(|s| s["name"] == name)
+            .and_then(|s| s["index"].as_u64())
+            .context("Ya no existe la salida de la TV.")?;
+        let players = pulse("sink-inputs")?
+            .iter()
+            .filter(|s| s["sink"] == sink && normal_stream(s))
+            .filter_map(|s| Some((s["index"].as_u64()?, s["client"].as_u64())))
+            .collect();
+        Ok(Self { sink, players })
+    }
+
+    fn pending(&self, stream: &Value) -> Option<u64> {
+        let id = stream["index"].as_u64()?;
+        let output = stream["sink"].as_u64()?;
+        // PA_INVALID_INDEX means the stream survived but lost its output.
+        // Never reclaim a stream the user has sent elsewhere.
+        ((output == self.sink || output == u64::from(u32::MAX))
+            && self.players.contains(&(id, stream["client"].as_u64()))
+            && normal_stream(stream))
+        .then_some(id)
+    }
+
+    fn settle(&self, target: &str) {
+        if self.players.is_empty() {
+            return;
+        }
+        for delay in [60, 90, 160, 300, 450] {
+            sleep(Duration::from_millis(delay));
+            if default_sink() != target {
+                return;
+            }
+            let Ok(streams) = pulse("sink-inputs") else {
+                continue;
+            };
+            let mut waiting = false;
+            for id in streams.iter().filter_map(|s| self.pending(s)) {
+                waiting = true;
+                let _ = run("pactl", &["move-sink-input", &id.to_string(), target]);
+            }
+            if !waiting {
+                return;
+            }
+        }
+    }
+}
+
+impl Drop for CastRoute {
+    fn drop(&mut self) {
+        let _guard = audio_lock().ok();
+        // Do not undo another routing decision or unload a reused module ID.
+        let owns = run("pactl", &["list", "short", "modules"]).is_ok_and(|modules| {
+            modules.lines().any(|line| {
+                let mut fields = line.split('\t');
+                fields.next() == Some(self.module.as_str())
+                    && fields.next() == Some("module-null-sink")
+                    && fields.next().is_some_and(|args| {
+                        args.split_whitespace()
+                            .any(|part| part.strip_prefix("sink_name=") == Some(&self.sink))
+                    })
+            })
+        });
+        if !owns {
+            return;
+        }
+        let players = ReturningPlayers::snapshot(&self.sink).ok();
+        let mut target = default_sink();
+        if target == self.sink {
+            target.clone_from(&self.previous);
+            let _ = switch_from(&self.sink, &target, false);
+        }
+        if let Some(players) = &players {
+            players.settle(&target);
+        }
+        unload(&self.module);
+        // Some session managers detach links on module removal even when
+        // the move initially succeeded. Recheck the same players only.
+        if let Some(players) = players {
+            players.settle(&target);
+        }
+    }
+}
+
 fn switch(target: &str) -> Result<()> {
-    let old = default_sink();
+    switch_from(&default_sink(), target, false)
+}
+fn switch_from(old: &str, target: &str, exclusive: bool) -> Result<()> {
     if old == target {
         return Ok(());
     }
@@ -260,8 +445,16 @@ fn switch(target: &str) -> Result<()> {
         .iter()
         .filter(|s| previous.is_some() && s["sink"].as_u64() == previous && normal_stream(s))
     {
-        if let Some(i) = s["index"].as_u64() {
-            let _ = run("pactl", &["move-sink-input", &i.to_string(), target]);
+        if let Some(i) = s["index"].as_u64()
+            && run("pactl", &["move-sink-input", &i.to_string(), target]).is_err()
+            && exclusive
+            && pulse("sink-inputs")?
+                .iter()
+                .any(|input| input["index"] == i && input["sink"].as_u64() == previous)
+        {
+            bail!(
+                "Una aplicación sigue usando la salida local. Selecciona la salida predeterminada en esa aplicación."
+            );
         }
     }
     Ok(())
@@ -335,56 +528,43 @@ fn route(ids: &[String], native: bool) -> Result<String> {
         }
         sonos::enrich(&mut devices);
     }
-    let mut group = ids
+    let selected = ids
         .iter()
         .map(|id| devices.iter().find(|d| d.id == *id).unwrap())
+        .collect();
+    let plan = crate::multiroom::plan(selected, native, Some(&old))?;
+    let outputs = plan
+        .outputs
+        .iter()
+        .map(|d| d.id.clone())
         .collect::<Vec<_>>();
-    let use_sonos = native && ids.len() > 1 && group.iter().all(|d| d.room.is_some());
-    let mut target = ids[0].clone();
     let mut created = None;
-    if use_sonos {
-        let primary = group
-            .iter()
-            .position(|d| {
-                d.room
-                    .as_ref()
-                    .is_some_and(|r| r.id == r.leader && r.members.len() > 1)
-            })
-            .or_else(|| group.iter().position(|d| d.id == old));
-        if let Some(i) = primary {
-            group.swap(0, i);
+    let target = if outputs.len() > 1 {
+        let name = mix_name(&outputs);
+        if !old_mixes.contains_key(&name) {
+            created = Some(
+                create_mix(&outputs, &name, server)
+                    .context("No se pudieron agrupar estas salidas. Prueba con una sola.")?,
+            );
         }
-        sonos::validate(&group)?;
-        target = group[0].id.clone();
-    } else if ids.len() > 1 {
-        ensure!(
-            !group
-                .iter()
-                .any(|d| d.room.as_ref().is_some_and(|r| r.members.len() > 1)),
-            "Separa el grupo Sonos antes de duplicar el audio."
-        );
-        target = mix_name(ids);
-        if !old_mixes.contains_key(&target) {
-            created = Some(create_mix(ids, &target, server)?);
-        }
-    }
+        name
+    } else {
+        outputs[0].clone()
+    };
     let change = || -> Result<()> {
         // Align dormant RAOP volume with the room before starting a new stream.
-        for d in group
-            .iter()
-            .filter(|d| d.hardware && !d.running && (!use_sonos || d.id == target))
-        {
+        for d in plan.outputs.iter().filter(|d| d.hardware && !d.running) {
             sink_level(&d.id, false, d.volume)?;
             sink_level(&d.id, true, d.muted as u8)?;
         }
         switch(&target)?;
-        if use_sonos {
-            sonos::join(&group)?;
+        if let Some(group) = &plan.join {
+            sonos::join(group)?;
         }
         Ok(())
     };
     if let Err(e) = change() {
-        if use_sonos {
+        if plan.join.is_some() {
             let _ = sonos::release(&devices);
         }
         if !old.is_empty() && old != target {
@@ -400,10 +580,10 @@ fn route(ids: &[String], native: bool) -> Result<String> {
             unload(&mid);
         }
     }
-    Ok(if use_sonos {
-        "Grupo Sonos activo"
+    Ok(if plan.join.is_some() {
+        "Grupo nativo activo"
     } else if ids.len() > 1 {
-        "Salida múltiple activa"
+        "Multiroom activo"
     } else {
         "Salida seleccionada"
     }
@@ -430,9 +610,13 @@ fn level(id: &str, mute: bool, value: u8) -> Result<()> {
     }
     Ok(())
 }
-pub fn execute(action: Action) -> Result<String> {
+fn audio_lock() -> Result<std::fs::File> {
     let lock = std::fs::File::create(config::runtime_dir()?.join("airarco-audio.lock"))?;
     lock.lock()?;
+    Ok(lock)
+}
+pub fn execute(action: Action) -> Result<String> {
+    let _lock = audio_lock()?;
     match action {
         Action::Refresh => {}
         Action::Reconcile => {
@@ -477,20 +661,53 @@ mod tests {
             &json!({
                 "name":"raop_output.Office.local",
                 "driver":"module-raop-sink.c",
+                "flags":["NETWORK","HW_VOLUME_CTRL"],
                 "properties":{"device.string":"192.0.2.21:7000"},
                 "volume":{"left":{"value":65536}}
             }),
             &Value::Null,
         )
         .unwrap();
-        assert!(device.air && device.mac.is_empty());
+        assert!(device.air && device.server_volume && device.mac.is_empty());
         assert_eq!(device.ip, Some(std::net::Ipv4Addr::new(192, 0, 2, 21)));
     }
+    #[test]
+    fn reads_node_properties_when_the_module_metadata_is_missing() {
+        let device = describe(&json!({
+            "name":"living-room",
+            "properties":{"device.api":"raop","raop.ip":"192.168.1.9","raop.hostname":"Sonos-AA1122334455.local.","device.product.name":"Arc"},
+            "volume":{"left":{"value":32768}}
+        }), &Value::Null).unwrap();
+        assert!(device.air);
+        assert_eq!(device.ip, Some(std::net::Ipv4Addr::new(192, 168, 1, 9)));
+        assert_eq!(device.mac, "AA1122334455");
+        assert_eq!(device.model, "Sonos Arc");
+    }
+
     #[test]
     fn generic_receiver() {
         let d=describe(&json!({"name":"raop_sink.example","description":"Studio","volume":{"left":{"value":32768}}}),&Value::Null).unwrap();
         assert!(d.air && d.mac.is_empty());
         assert_eq!(d.volume, 50);
+    }
+    #[test]
+    fn retry_unlinked_cast_players_without_overriding_other_routes() {
+        let cast = ReturningPlayers {
+            sink: 785,
+            players: vec![(756, Some(90))],
+        };
+        let mut input = json!({"index":756,"client":90,"sink":785,"properties":{}});
+        assert_eq!(cast.pending(&input), Some(756));
+        input["sink"] = json!(u32::MAX);
+        assert_eq!(cast.pending(&input), Some(756));
+        input["client"] = json!(91);
+        assert_eq!(cast.pending(&input), None);
+        input["client"] = json!(90);
+        input["sink"] = json!(54);
+        assert_eq!(cast.pending(&input), None);
+        input["index"] = json!(757);
+        input["sink"] = json!(u32::MAX);
+        assert_eq!(cast.pending(&input), None);
     }
     #[test]
     fn skip_internal_streams() {

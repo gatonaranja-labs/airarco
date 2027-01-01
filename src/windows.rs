@@ -43,6 +43,7 @@ enum Request {
     Install,
 }
 
+static MENU_DEVICES: std::sync::Mutex<Vec<video::MenuDevice>> = std::sync::Mutex::new(Vec::new());
 static MENU_UPDATE: std::sync::Mutex<Option<update::View>> = std::sync::Mutex::new(None);
 
 enum Event {
@@ -81,6 +82,53 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 WM_RBUTTONUP => {
                     let menu = CreatePopupMenu();
                     AppendMenuW(menu, MF_STRING, 1, w!("Abrir AirArco"));
+                    // TrackPopupMenu runs its own message loop. Dispatch IDs against
+                    // the snapshot it displayed, even if discovery finishes meanwhile.
+                    let rows = MENU_DEVICES.lock().map(|v| v.clone()).unwrap_or_default();
+                    let mut choices = Vec::new();
+                    AppendMenuW(menu, MF_SEPARATOR, 0, null());
+                    for device in rows {
+                        let title: Vec<_> = device
+                            .label
+                            .replace('&', "&&")
+                            .encode_utf16()
+                            .chain([0])
+                            .collect();
+                        let parent = if device.screen {
+                            let sub = CreatePopupMenu();
+                            if sub.is_null() {
+                                continue;
+                            }
+                            let flags = if device.actions.is_empty() {
+                                MF_POPUP | MF_GRAYED
+                            } else {
+                                MF_POPUP
+                            };
+                            if AppendMenuW(menu, flags, sub as usize, title.as_ptr()) == 0 {
+                                DestroyMenu(sub);
+                                continue;
+                            }
+                            sub
+                        } else {
+                            menu
+                        };
+                        for (label, choice) in device.actions {
+                            let name: Vec<_> = label.encode_utf16().chain([0]).collect();
+                            AppendMenuW(
+                                parent,
+                                MF_STRING,
+                                100 + choices.len(),
+                                if device.screen {
+                                    name.as_ptr()
+                                } else {
+                                    title.as_ptr()
+                                },
+                            );
+                            choices.push(choice);
+                        }
+                    }
+                    AppendMenuW(menu, MF_STRING, 6, w!("Buscar dispositivos"));
+                    AppendMenuW(menu, MF_SEPARATOR, 0, null());
                     AppendMenuW(menu, MF_STRING, 4, w!("Detener audio"));
                     AppendMenuW(menu, MF_STRING, 2, w!("Detener vídeo"));
                     let state = MENU_UPDATE
@@ -123,6 +171,23 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                         5 => {
                             if let Some(r) = action {
                                 emit(Event::Request(Request::Update(r)));
+                            }
+                        }
+                        6 => {
+                            emit(Event::Request(Request::Video(video::Request::Scan)));
+                            emit(Event::Request(Request::Audio(Action::Refresh)));
+                        }
+                        100.. => {
+                            if let Some(choice) = choices.get((id - 100) as usize) {
+                                emit(Event::Request(match choice {
+                                    video::Choice::Audio(id) => {
+                                        Request::Audio(Action::Route(vec![id.clone()]))
+                                    }
+                                    video::Choice::Group(ids) => {
+                                        Request::Audio(Action::Route(ids.clone()))
+                                    }
+                                    video::Choice::Video(r) => Request::Video(r.clone()),
+                                }));
                             }
                         }
                         3 => PostQuitMessage(0),
@@ -308,7 +373,18 @@ fn agent(rx: mpsc::Receiver<Event>) -> Result<()> {
         portable: update::installed_path().is_ok_and(|target| !target.exists()),
         ..View::default()
     };
-    while let Ok(event) = rx.recv() {
+    let mut next_scan = std::time::Instant::now();
+    loop {
+        let now = std::time::Instant::now();
+        if now >= next_scan {
+            sender.request(video::Request::Scan);
+            next_scan = now + Duration::from_secs(45);
+        }
+        let event = match rx.recv_timeout(next_scan.saturating_duration_since(now)) {
+            Ok(event) => event,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(_) => break,
+        };
         if child
             .as_mut()
             .is_some_and(|c| c.try_wait().ok().flatten().is_some())
@@ -325,6 +401,7 @@ fn agent(rx: mpsc::Receiver<Event>) -> Result<()> {
                         .inspect_err(|_| warn("No se pudo abrir el panel."))
                         .ok();
                     audio.request(Action::Refresh);
+                    sender.request(video::Request::Scan);
                 }
                 continue;
             }
@@ -382,6 +459,9 @@ fn agent(rx: mpsc::Receiver<Event>) -> Result<()> {
                 }
             },
         }
+        if let Ok(mut rows) = MENU_DEVICES.lock() {
+            *rows = view.video.menu(&view.audio.devices);
+        }
         if let Some(c) = child.as_mut() {
             report(c, &view);
         }
@@ -401,8 +481,7 @@ fn send(r: Request) {
 #[derive(Default, Clone, Copy, PartialEq)]
 enum Page {
     #[default]
-    Audio,
-    Video,
+    Devices,
     Settings,
 }
 
@@ -412,14 +491,18 @@ struct Panel {
     page: Page,
     selecting: bool,
     selected: Vec<String>,
-    drag: Option<(String, Bounds<Pixels>, u8)>,
+    connecting: Vec<String>,
+    volume: outputs::VolumeControl,
     busy: bool,
 }
 
 impl Panel {
     fn send(&mut self, action: Action, cx: &mut Context<Self>) {
         if !self.busy || matches!(action, Action::Release) {
-            self.busy = !matches!(action, Action::Refresh);
+            if let Action::Route(ids) = &action {
+                self.connecting.clone_from(ids);
+            }
+            self.busy = !matches!(action, Action::Refresh | Action::Volume(..));
             send(Request::Audio(action));
             cx.notify();
         }
@@ -445,8 +528,8 @@ impl Panel {
             "Conectando…"
         } else if self.selecting {
             "Elige las salidas"
-        } else if audio.scanning {
-            "Buscando altavoces…"
+        } else if audio.scanning || self.view.video.scanning {
+            "Buscando dispositivos…"
         } else {
             "AirPlay"
         };
@@ -457,7 +540,10 @@ impl Panel {
                 .child(
                     round_button("refresh")
                         .when(audio.scanning, |b| b.opacity(0.45))
-                        .on_click(cx.listener(|this, _, _, cx| this.send(Action::Refresh, cx))),
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            send(Request::Video(video::Request::Scan));
+                            this.send(Action::Refresh, cx)
+                        })),
                 ),
         );
         if let Some(message) = &audio.warning {
@@ -515,12 +601,23 @@ impl Panel {
                 })),
             );
         }
+        list = self.destinations(
+            list,
+            &audio.devices,
+            &self.view.video,
+            |r| send(Request::Video(r)),
+            cx,
+        );
         for (i, d) in audio.devices.iter().enumerate() {
-            if d.air || !self.selecting {
+            if !d.air && !self.selecting {
                 list = list.child(self.device(d, i, cx));
             }
         }
-        if count == 0 && !audio.scanning {
+        if count == 0
+            && !audio.scanning
+            && self.view.video.devices.is_empty()
+            && !self.view.video.scanning
+        {
             list = list.child(text(
                 "Conecta el altavoz a esta red y activa AirPlay.",
                 13.,
@@ -528,7 +625,7 @@ impl Panel {
             ));
         } else if count > 0 {
             list = list.child(text(
-                "Se comparte el audio de la salida elegida. La reproducción local continúa.",
+                "Al transmitir, se silencia la salida elegida en el equipo.",
                 12.,
                 DIM,
             ));
@@ -580,8 +677,13 @@ impl Panel {
             .child(switch("Iniciar con Windows", startup).on_click(
                 cx.listener(move |this, _, _, cx| this.send(Action::Startup(!startup), cx)),
             ))
-            .child(switch("Agrupación Sonos", native).on_click(
+            .child(switch("Preferir grupos nativos", native).on_click(
                 cx.listener(move |this, _, _, cx| this.send(Action::Native(!native), cx)),
+            ))
+            .child(text(
+                "Puedes combinar marcas. La sincronía depende de cada receptor.",
+                13.,
+                DIM,
             ))
             .child(text("Fuente de audio", 14., WHITE).font_weight(FontWeight::SEMIBOLD));
         if a.devices.iter().any(|d| d.active && d.air) {
@@ -619,18 +721,17 @@ impl Panel {
 
 impl Render for Panel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let sub = self.page != Page::Audio;
+        let sub = self.page != Page::Devices;
         let body = match self.page {
-            Page::Audio => self.outputs(cx),
+            Page::Devices => self.outputs(cx),
             Page::Settings => self.settings(cx),
-            Page::Video => controls(&self.view.video, |r| send(Request::Video(r))),
         };
         div()
             .size_full()
-            .rounded(px(22.))
+            .rounded(px(32.))
             .border_1()
-            .border_color(rgba(0xffffff38))
-            .bg(glass(0x192f46ed, 0x071d38f2))
+            .border_color(rgba(0xffffff40))
+            .bg(frost())
             .p(px(15.))
             .flex()
             .flex_col()
@@ -644,22 +745,22 @@ impl Render for Panel {
                 }
             })
             .on_mouse_move(
-                cx.listener(|this, e: &MouseMoveEvent, _, cx| this.drag_to(e.position.x, cx)),
+                cx.listener(|this, e: &MouseMoveEvent, _, cx| this.drag_to(e.position, cx)),
             )
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.finish_drag(cx)),
+                cx.listener(|this, e: &MouseUpEvent, _, cx| this.finish_drag(e.position, cx)),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.finish_drag(cx)),
+                cx.listener(|this, e: &MouseUpEvent, _, cx| this.finish_drag(e.position, cx)),
             )
             .child(
                 row()
                     .gap(px(10.))
                     .when(sub, |s| {
                         s.child(round_button("back").on_click(cx.listener(|this, _, _, cx| {
-                            this.page = Page::Audio;
+                            this.page = Page::Devices;
                             cx.notify();
                         })))
                     })
@@ -678,30 +779,12 @@ impl Render for Panel {
                             })
                             .when(sub, |s| {
                                 s.child(
-                                    text(
-                                        if self.page == Page::Video {
-                                            "Vídeo"
-                                        } else {
-                                            "Ajustes"
-                                        },
-                                        20.,
-                                        WHITE,
-                                    )
-                                    .font_weight(FontWeight::SEMIBOLD),
+                                    text("Ajustes", 20., WHITE).font_weight(FontWeight::SEMIBOLD),
                                 )
                             }),
                     )
                     .when(!sub, |s| {
                         s.child(
-                            round_button("tv")
-                                .when(self.view.video.active, |b| b.bg(rgba(0x63c8a068)))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.page = Page::Video;
-                                    send(Request::Video(video::Request::Scan));
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
                             round_button("settings").on_click(cx.listener(|this, _, _, cx| {
                                 this.page = Page::Settings;
                                 cx.notify();
@@ -781,6 +864,7 @@ fn popup(x: i32, y: i32) {
                             if this
                                 .update(cx, |this, cx| {
                                     this.busy = view.audio.busy;
+                                    this.connecting.clone_from(&view.audio.connecting);
                                     this.selected.retain(|id| {
                                         view.audio.devices.iter().any(|d| &d.id == id)
                                     });
@@ -802,9 +886,8 @@ fn popup(x: i32, y: i32) {
                                 .await;
                             if this
                                 .update(cx, |this, _| {
-                                    if this.page == Page::Video {
+                                    if this.page == Page::Devices {
                                         send(Request::Video(video::Request::Scan));
-                                    } else {
                                         send(Request::Audio(Action::Refresh));
                                     }
                                 })
@@ -817,11 +900,12 @@ fn popup(x: i32, y: i32) {
                     .detach();
                     Panel {
                         view: View::default(),
-                        page: Page::Audio,
+                        page: Page::Devices,
                         busy: false,
                         selected: vec![],
                         selecting: false,
-                        drag: None,
+                        connecting: Vec::new(),
+                        volume: Default::default(),
                         focus,
                     }
                 })

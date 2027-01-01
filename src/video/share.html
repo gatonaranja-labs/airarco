@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="es">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AirArco · Compartir pantalla</title>
+<style>
+:root{color-scheme:dark;font:16px system-ui;color:#faf9f4;background:#211d26}
+body{margin:0;display:grid;place-items:center;min-height:100vh}
+main{width:min(340px,74vw);border:1px solid #ffffff2e;border-radius:32px;background:linear-gradient(135deg,#ffffff18,#ffffff09);box-shadow:0 14px 42px #0002;padding:30px}
+strong{color:#b1f5d5;font-size:1.2rem}h1{font-size:1.45rem;margin:24px 0 8px}
+p{line-height:1.5;color:#e5e3e6;min-height:3em}button{background:#fff5f4df;color:#211b23;border:0;font:600 15px system-ui;border-radius:30px;padding:13px;width:100%;cursor:pointer}button:disabled{opacity:.55}
+label:not([hidden]){display:flex;gap:10px;align-items:center;cursor:pointer;margin:0 0 22px}
+input{width:20px;height:20px;accent-color:#b1f5d5;margin:0}
+#fallback button{margin-bottom:10px}
+.secondary{color:#faf9f4;background:#ffffff12;border:1px solid #ffffff2e}
+.cancel{color:#c9cdd2;background:none}
+button:focus-visible,input:focus-visible{outline:2px solid white;outline-offset:4px}
+</style>
+<main>
+<strong>AirArco</strong>
+<h1>Compartir pantalla</h1>
+<p id="status" role="status">Activa el audio en el navegador. Si no está disponible, podrás compartir el sonido del equipo.</p>
+<label><input id="sound" type="checkbox" checked> Compartir audio</label>
+<div id="fallback" hidden>
+<button id="system">Compartir audio del equipo</button>
+<button id="silent" class="secondary">Continuar solo con vídeo</button>
+</div>
+<button id="action">Elegir pantalla</button>
+</main>
+<script>
+const button = document.querySelector('#action');
+const statusLine = document.querySelector('#status');
+const includeAudio = document.querySelector('#sound');
+const fallback = document.querySelector('#fallback');
+const system = document.querySelector('#system');
+const silent = document.querySelector('#silent');
+includeAudio.onchange = () => {
+  statusLine.textContent = includeAudio.checked
+    ? 'Activa el audio en el navegador. Si no está disponible, podrás compartir el sonido del equipo.'
+    : 'Elige una pestaña, ventana o pantalla para transmitir sin sonido.';
+};
+let stream, socket, encoder, audio, video, ended = false;
+function finish(text) {
+  if (ended) return;
+  ended = true;
+  statusLine.textContent = text;
+  fallback.hidden = button.hidden = true;
+  includeAudio.parentElement.hidden = true;
+  stream?.getTracks().forEach(t => t.stop());
+  if (encoder && encoder.state !== 'closed') encoder.close();
+  audio?.close();
+  socket?.close();
+}
+function stop() { finish('Transmisión finalizada. Puedes cerrar esta pestaña.'); }
+function fail() {
+  if (!ended && socket?.readyState===1 && !encoder) socket.send('unsupported');
+  finish('No se pudo compartir. Comprueba la conexión y el soporte H.264 de tu navegador.'); }
+window.addEventListener('pagehide', stop);
+button.disabled = true;
+socket = new WebSocket('ws://' + location.host + '/w' + location.pathname);
+socket.onclose = event => {
+  if (event.wasClean) stop();
+  else finish('Se perdió la conexión con AirArco. Vuelve a iniciar la duplicación.');
+};
+socket.onerror = fail;
+socket.onopen = () => { button.disabled = false; };
+async function start() {
+  if (stream) return stop();
+  button.disabled = true;
+  const sound = includeAudio.checked;
+  includeAudio.disabled = true;
+  function retry(message) {
+    stream?.getTracks().forEach(t => t.stop());
+    stream = undefined;
+    statusLine.textContent = message;
+    includeAudio.disabled = button.disabled = false;
+    button.textContent = 'Volver a elegir';
+  }
+  if (!window.VideoEncoder || !navigator.mediaDevices?.getDisplayMedia) return fail();
+  try {
+    stream = await navigator.mediaDevices.getDisplayMedia({video:{frameRate:{max:30},width:{max:1280},height:{max:720}},
+      audio:sound ? {suppressLocalAudioPlayback:true} : false,
+      systemAudio:'exclude'
+    });
+  } catch {
+    if (!ended) retry('No se compartió la pantalla. Puedes volver a intentarlo.');
+    return;
+  }
+  if (ended) {
+    stream.getTracks().forEach(t => t.stop());
+    return;
+  }
+  includeAudio.parentElement.hidden = true;
+  const screen = stream.getVideoTracks()[0];
+  if (!screen || screen.readyState === 'ended') return stop();
+  screen.onended = stop;
+  button.disabled = false;
+  button.textContent = 'Cancelar';
+  const track = stream.getAudioTracks()[0];
+  if (!sound) return connect('video');
+  if (track?.readyState !== 'live' || !window.AudioContext || !window.AudioWorkletNode) {
+    return chooseOutput();
+  }
+  // Never expand tab consent to the entire desktop or knowingly play twice.
+  if (track.getSettings?.().suppressLocalAudioPlayback !== true) {
+    return chooseOutput('El navegador no puede silenciar la reproducción local de esta selección.');
+  }
+  try {
+    audio = new AudioContext({sampleRate:44100});
+    // A browser can leave resume() pending while waiting for user activation.
+    let timer;
+    try {
+      await Promise.race([audio.resume(),new Promise((_,reject) => {
+        timer = window.setTimeout(reject,3000);
+      })]);
+    } finally { window.clearTimeout(timer); }
+    if (ended) return;
+    if (audio.sampleRate !== 44100) throw Error();
+    const worklet = `class Samples extends AudioWorkletProcessor {
+      process(inputs) {
+        const [left,right=left] = inputs[0];
+        if (left) {
+          const data = new DataView(new ArrayBuffer(9+left.length*4));
+          data.setUint8(0,2);
+          data.setBigUint64(1,BigInt(Math.round(currentTime*1e6)),true);
+          const pcm = x => Math.round(Math.max(-1,Math.min(1,x))*32767);
+          for (let i=0;i<left.length;i++) {
+            data.setInt16(9+i*4,pcm(left[i]),true);
+            data.setInt16(11+i*4,pcm(right[i]),true);
+          }
+          this.port.postMessage(data.buffer,[data.buffer]);
+        }
+        return true;
+      }
+    } registerProcessor('samples', Samples);`;
+    const url = URL.createObjectURL(new Blob([worklet],{type:'text/javascript'}));
+    try { await audio.audioWorklet.addModule(url); }
+    finally { URL.revokeObjectURL(url); }
+  } catch {
+    audio?.close();
+    audio = undefined;
+    return chooseOutput();
+  }
+  return connect('stereo', track);
+}
+function chooseOutput(reason = 'El navegador no proporcionó audio.') {
+  if (ended) return;
+  stream.getAudioTracks().forEach(track => track.stop());
+  statusLine.textContent = reason + ' Compartir el audio del equipo silencia la salida local y envía todas las aplicaciones y notificaciones de esa salida a la TV.';
+  fallback.hidden = false;
+  button.className = 'cancel';
+  system.onclick = () => connect('system').catch(fail);
+  silent.onclick = () => connect('video').catch(fail);
+}
+async function connect(mode, audioTrack) {
+  if (ended || video) return;
+  fallback.hidden = true;
+  button.className = '';
+  const sound = mode === 'stereo';
+  if (sound) {
+    audioTrack.onended = () => finish('Se interrumpió el audio. Vuelve a compartir desde AirArco.');
+    if (audioTrack.readyState !== 'live') return audioTrack.onended();
+  }
+  statusLine.textContent = 'Preparando la pantalla…';
+  video = document.createElement('video');
+  video.srcObject = stream;
+  video.muted = true;
+  await video.play();
+  if (ended) return;
+  const scale = Math.min(1,1280/video.videoWidth,720/video.videoHeight);
+  const even = x => Math.max(16,Math.floor(x * scale / 2) * 2);
+  const canvas = document.createElement('canvas');
+  canvas.width = even(video.videoWidth);
+  canvas.height = even(video.videoHeight);
+  const context = canvas.getContext('2d',{alpha:false});
+  const options = {codec:'avc1.42E01F',avc:{format:'annexb'},width:canvas.width,height:canvas.height,bitrate:3500000,framerate:30,latencyMode:'realtime'};
+  if (!(await VideoEncoder.isConfigSupported(options)).supported) return fail();
+  if (ended) return;
+  statusLine.textContent = 'Conectando con la pantalla…';
+  button.disabled = false;
+  button.textContent = 'Detener';
+  socket.send(mode);
+  socket.onmessage = event => {
+    if (ended) return;
+    if (event.data === 'audio-failed') {
+      return finish('No se pudo leer el audio del equipo. Revisa la salida predeterminada o vuelve a compartir solo vídeo.');
+    }
+    if (event.data === 'failed') {
+      return finish('No se pudo mantener la transmisión. Abre AirArco para ver el motivo.');
+    }
+    if (event.data === 'ready') broadcast().catch(fail);
+  };
+  async function broadcast() {
+    encoder = new VideoEncoder({error:fail,output:chunk=>{
+      if (socket.readyState !== 1) return;
+      const packet = new Uint8Array(9 + chunk.byteLength);
+      packet[0] = 1;
+      new DataView(packet.buffer).setBigUint64(1,BigInt(chunk.timestamp),true);
+      chunk.copyTo(packet.subarray(9));
+      socket.send(packet);
+    }});
+    encoder.configure(options);
+    if (sound) {
+      const node = new AudioWorkletNode(audio,'samples');
+      node.port.onmessage = e => {
+        if (ended || socket.readyState !== 1) return;
+        if (socket.bufferedAmount >= 2000000) {
+          return finish('La conexión es demasiado lenta para mantener el audio sincronizado. Vuelve a compartir desde AirArco.');
+        }
+        socket.send(e.data);
+      };
+      audio.createMediaStreamSource(stream).connect(node).connect(audio.destination);
+    }
+    function updateStatus() {
+      if (ended) return;
+      if (sound && audioTrack.muted) {
+        statusLine.textContent = 'El navegador ha pausado el audio. Revisa la pestaña que compartes.';
+        return;
+      }
+      statusLine.textContent = ({
+        system:'Compartiendo pantalla y audio del equipo.',
+        stereo:'Compartiendo pantalla y audio.',
+        video:'Compartiendo solo vídeo.'
+      })[mode] + ' Mantén abierta esta pestaña.';
+    }
+    if (sound) audioTrack.onmute = audioTrack.onunmute = updateStatus;
+    updateStatus();
+    let lastKey = -2000;
+    function capture(now, source) {
+      if (ended) return;
+      if (encoder.encodeQueueSize < 3 && socket.bufferedAmount<1000000) {
+        context.drawImage(source,0,0,canvas.width,canvas.height);
+        // Stamp both tracks on the capture clock, before encoding or transfer.
+        const timestamp = Math.round(audio ? audio.currentTime*1e6 : now*1000);
+        const frame = new VideoFrame(canvas,{timestamp});
+        const keyFrame = now-lastKey>=1500;
+        encoder.encode(frame,{keyFrame});
+        if (keyFrame) lastKey=now;
+        frame.close();
+      }
+    }
+    if (window.MediaStreamTrackProcessor) {
+      const reader = new MediaStreamTrackProcessor({track:stream.getVideoTracks()[0]}).readable.getReader();
+      try {
+        while (!ended) {
+          const {done,value} = await reader.read();
+          if (done) break;
+          try { capture(performance.now(), value); } finally { value.close(); }
+        }
+        stop();
+      } finally { reader.releaseLock(); }
+    } else {
+      function draw(now) {
+        if (ended) return;
+        try { capture(now, video); } catch { return fail(); }
+        video.requestVideoFrameCallback(draw);
+      }
+      video.requestVideoFrameCallback(draw);
+    }
+  }
+}
+button.onclick = () => start().catch(fail);
+</script>
+</html>

@@ -163,7 +163,6 @@ jobs:
           name: airarco-linux-x86_64
           path: dist/
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        if: matrix.server == 'pipewire'
         with:
           name: linux-video-tests
           path: target/
@@ -175,10 +174,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends dbus jq libxcb1 libxkbcommon-x11-0 pulseaudio-utils "${deps[@]}"
           (cd dist && sha256sum -c SHA256SUMS && tar -xzf airarco-linux-x86_64.tar.gz)
-          AIRARCO_BIN="$PWD/dist/AirArco/bin/airarco" ./tests/virtual.sh
+          chmod +x target/video-tests
+          AIRARCO_MONITOR_TEST="$PWD/target/video-tests" AIRARCO_BIN="$PWD/dist/AirArco/bin/airarco" ./tests/virtual.sh
           if [[ $AIRARCO_SERVER == pipewire ]]; then
             python3 tests/flow.py
-            chmod +x target/video-tests
+            node --test tests/share.mjs
             AIRARCO_TEST_BIN="$PWD/target/video-tests" ./tests/video.sh
           fi
 

@@ -1,4 +1,4 @@
-use super::Display;
+use crate::discovery::Receiver;
 use std::net::{Ipv4Addr, SocketAddrV4};
 
 fn decoded(s: &str) -> Option<String> {
@@ -17,7 +17,7 @@ fn decoded(s: &str) -> Option<String> {
         .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
 }
 
-pub(super) fn parse(line: &str) -> Option<Display> {
+pub(super) fn parse(line: &str) -> Option<Receiver> {
     let f: Vec<_> = line.splitn(10, ';').collect();
     if f.len() != 10 || f[0] != "=" || f[4] != "_airplay._tcp" {
         return None;
@@ -25,40 +25,17 @@ pub(super) fn parse(line: &str) -> Option<Display> {
     let txt = |key: &str| {
         f[9].split('"')
             .filter_map(|p| p.split_once('='))
-            .find(|(k, _)| *k == key)
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
             .map(|(_, v)| v)
     };
-    let number = |s: &str| {
-        let lo = s.split(',').next()?;
-        if let Some(hex) = lo.strip_prefix("0x").or_else(|| lo.strip_prefix("0X")) {
-            u32::from_str_radix(hex, 16).ok()
-        } else {
-            lo.parse::<u32>().ok()
-        }
-    };
-    if number(txt("features")?)? & (1 << 7) == 0 {
-        return None;
-    }
-    let flags = txt("flags")
-        .or_else(|| txt("sf"))
-        .and_then(number)
-        .unwrap_or_default();
-    // Avahi's transport column can differ from the resolved host address.
     let addr: Ipv4Addr = f[7].parse().ok()?;
-    let port = f[8].parse().ok()?;
-    if addr.is_multicast() || addr.is_loopback() || addr.is_unspecified() || port == 0 {
-        return None;
-    }
-    Some(Display {
-        name: decoded(f[3])?,
-        endpoint: SocketAddrV4::new(addr, port).to_string(),
-        model: txt("model")
-            .and_then(decoded)
-            .unwrap_or_else(|| "AirPlay".into()),
-        paired: false,
-        pin: flags & (0x80 | 0x08 | 0x200) != 0 || txt("pw") == Some("true"),
-        restricted: txt("acl") == Some("1"),
-    })
+    let record = Receiver::parse(
+        &decoded(f[3])?,
+        SocketAddrV4::new(addr, f[8].parse().ok()?).into(),
+        false,
+        |k| txt(k).and_then(decoded),
+    )?;
+    (record.supports_video() || record.group.is_some()).then_some(record)
 }
 
 #[cfg(test)]
@@ -70,7 +47,7 @@ mod tests {
         let d = parse(record).unwrap();
         assert_eq!(d.name, "Sala TV");
         assert_eq!(d.model, "Roku");
-        assert_eq!(d.endpoint, "192.168.1.2:7100");
+        assert_eq!(d.addr.to_string(), "192.168.1.2:7100");
         assert!(d.pin);
         for bad in [
             record.replace("0x7F8AD0", "0x10"),

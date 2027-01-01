@@ -9,12 +9,13 @@ export DBUS_SESSION_BUS_ADDRESS="unix:path=$root/no-session"
 (cd dist && sha256sum -c SHA256SUMS)
 tar -xzf dist/airarco-linux-x86_64.tar.gz -C "$root"
 app="$root/AirArco"
+cmp LICENSE "$app/LICENSE"
 for os in arch debian fedora; do
   echo "ID=$os" >"$root/os-release"
   sed "s|^ *os=/etc/os-release|  os=$root/os-release|" "$app/install.sh" >"$app/simulate"
   for backend in pipewire pulse; do
     plan=$(bash "$app/simulate" --audio "$backend" --dry-run)
-    [[ $plan == *avahi* && $plan == *ffmpeg* && $plan == *xdg-utils* && $plan != *cargo* ]]
+    [[ $plan == *avahi* && $plan != *ffmpeg* && $plan == *xdg-utils* && $plan != *cargo* ]]
     if [[ $backend == pulse ]]; then
       [[ $plan == *pulseaudio* && $plan != *pipewire-pulse* && $plan != *pipewire-pulseaudio* ]]
     else
@@ -25,6 +26,8 @@ for os in arch debian fedora; do
 done
 [[ ! -e $HOME/.local/bin/airarco ]]
 sh "$app/install.sh" --no-deps
+cmp LICENSE "$XDG_DATA_HOME/doc/airarco/LICENSE"
+grep -q 'GPL-3.0-or-later' "$XDG_DATA_HOME/doc/airarco/THIRD-PARTY.txt"
 launcher="$XDG_DATA_HOME/applications/airarco.desktop"
 desktop-file-validate "$launcher"
 grep -Fx 'Icon=airarco' "$launcher"

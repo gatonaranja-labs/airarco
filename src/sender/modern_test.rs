@@ -98,7 +98,7 @@ fn encrypted_realtime_stream_round_trips_stereo_and_tears_down() -> Result<()> {
     let time = timeline(base);
     let samples = std::array::from_fn::<_, SAMPLES, _>(|i| i as i32 - 357);
     let result = (|| -> Result<()> {
-        let mut sender = Session::connect(Target { addr, modern: true }, base)?;
+        let mut sender = Session::connect(Target { addr, modern: true }, base, None)?;
         sender.send(time, &samples)?;
         sender.send(time, &[0; SAMPLES])?;
         Ok(())

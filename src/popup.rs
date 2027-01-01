@@ -28,7 +28,7 @@ use wayland_protocols_plasma::plasma_shell::client::{
 
 pub const WIDTH: i32 = 352;
 pub const HEIGHT: i32 = 460;
-pub const RADIUS: i32 = 22;
+pub const RADIUS: i32 = 32;
 const GAP: i32 = 8;
 
 #[derive(Default, Debug, Clone, Copy)]
@@ -229,9 +229,25 @@ pub fn initial_bounds(cx: &gpui::App, click: Option<(i32, i32)>) -> gpui::Bounds
     bounds
 }
 
+fn rounded_region(width: i32, height: i32) -> Vec<(i32, i32, i32, i32)> {
+    let mut rects = vec![(0, RADIUS, width, height - 2 * RADIUS)];
+    for y in 0..RADIUS {
+        let dy = (RADIUS - y) as f32 - 0.5;
+        let x = RADIUS - ((RADIUS * RADIUS) as f32 - dy * dy).sqrt().round() as i32;
+        rects.push((x, y, width - 2 * x, 1));
+        rects.push((x, height - y - 1, width - 2 * x, 1));
+    }
+    rects
+}
+
 /// Bind additional protocols on GPUI's existing connection. No display or
 /// surface ownership is transferred. Only the extra queue is dispatched here.
-pub fn attach(window: &gpui::Window, click: Option<(i32, i32)>) -> Result<bool> {
+pub fn attach(
+    window: &gpui::Window,
+    click: Option<(i32, i32)>,
+    width: i32,
+    height: i32,
+) -> Result<bool> {
     let (RawDisplayHandle::Wayland(display), RawWindowHandle::Wayland(handle)) = (
         window
             .display_handle()
@@ -296,12 +312,8 @@ pub fn attach(window: &gpui::Window, click: Option<(i32, i32)>) -> Result<bool> 
         let compositor: WlCompositor = globals.bind(&q, 1..=4, ())?;
         let effect = manager.get_background_effect(&surface, &q, ());
         let region = compositor.create_region(&q, ());
-        region.add(0, RADIUS, WIDTH, HEIGHT - 2 * RADIUS);
-        for y in 0..RADIUS {
-            let dy = (RADIUS - y) as f32 - 0.5;
-            let x = RADIUS - ((RADIUS * RADIUS) as f32 - dy * dy).sqrt().round() as i32;
-            region.add(x, y, WIDTH - 2 * x, 1);
-            region.add(x, HEIGHT - y - 1, WIDTH - 2 * x, 1);
+        for (x, y, w, h) in rounded_region(width, height) {
+            region.add(x, y, w, h);
         }
         effect.set_blur_region(Some(&region));
         region.destroy();

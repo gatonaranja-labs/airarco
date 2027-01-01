@@ -42,10 +42,9 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           cargo build --release --locked
           cargo test --release --locked
-          $null = [ScriptBlock]::Create((Get-Content -Raw src/video/dialogs.ps1))
           python -X utf8 tests/windows.py
           New-Item -ItemType Directory -Path dist,build/AirArco -Force
-          Copy-Item target/release/airarco.exe,README.md build/AirArco
+          Copy-Item target/release/airarco.exe,README.md,LICENSE build/AirArco
           cargo metadata --locked --format-version 1 --filter-platform x86_64-pc-windows-msvc | Set-Content -Encoding utf8NoBOM build/metadata.json
           python -X utf8 scripts/notices.py build/metadata.json build/AirArco/THIRD-PARTY.txt
           Compress-Archive build/AirArco dist/airarco-windows-x86_64.zip
