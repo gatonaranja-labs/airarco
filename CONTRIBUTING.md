@@ -31,4 +31,4 @@ After a failed publication, rerun the failed jobs on the same run. For an existi
 
 Use stable tags of the form `vX.Y.Z`. The Linux updater expects a single `airarco-linux-x86_64.tar.gz` asset with a SHA-256 digest, up to 64 MiB compressed and 192 MiB unpacked. Keep the executable as a regular file at `AirArco/bin/airarco` with `--version` printing `AirArco X.Y.Z` and `--tray` starting the agent. Upgrades replace this file and keep the existing launcher, icons and system packages.
 
-Run `cargo build --locked --release`, `./scripts/package.sh` and `./tests/install.sh` to inspect the Linux bundle locally. The package script needs Python 3 and GNU tar. The installer tests need desktop-file-utils. The Windows job packages `airarco.exe`, README.md and the dependency notices in `airarco-windows-x86_64.zip`.
+Run `cargo build --locked --release`, `./scripts/package.sh` and `./tests/install.sh` to inspect the Linux bundle locally. The package script needs Python 3 and GNU tar. The installer tests need desktop-file-utils. The Windows job packages `airarco.exe`, LICENSE, README.md and the dependency notices in `airarco-windows-x86_64.zip`.

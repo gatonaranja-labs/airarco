@@ -1,14 +1,15 @@
-//! System pickers run off the UI thread. User input is read only from the
-//! dialog's pipe, never interpolated into a command or passed as a PIN argument.
+//! Ask in a fresh GUI process so closing the popup never cancels a prompt.
+//! Neither the question nor its answer goes in command line arguments.
 use anyhow::{Result, bail};
 use std::{
-    process::{Child, Command, Stdio},
+    io::{Read, Write},
+    process::{Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
     thread,
     time::Duration,
 };
 
-#[derive(Clone, Copy)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq)]
 pub(super) enum Ask {
     File,
     Url,
@@ -16,81 +17,27 @@ pub(super) enum Ask {
     Password,
 }
 
-#[cfg(target_os = "linux")]
-fn open(kind: Ask) -> Result<Child> {
-    for app in ["kdialog", "zenity"] {
-        let args: &[&str] = match (app, kind) {
-            ("kdialog", Ask::File) => &[
-                "--getopenfilename",
-                ".",
-                "*.mp4 *.m4v *.mov *.mkv *.webm *.avi *.ts *.m3u8|Vídeo\n*|Todos",
-            ],
-            ("kdialog", Ask::Url) => &["--inputbox", "Enlace directo de vídeo (HTTP o HTTPS)"],
-            ("kdialog", Ask::Pin) => &["--password", "Escribe el código AirPlay de la pantalla"],
-            ("kdialog", Ask::Password) => &["--password", "Contraseña AirPlay de la pantalla"],
-            (_, Ask::File) => &["--file-selection"],
-            (_, Ask::Url) => &["--entry", "--text=Enlace directo de vídeo (HTTP o HTTPS)"],
-            (_, Ask::Pin) => &[
-                "--entry",
-                "--hide-text",
-                "--text=Escribe el código AirPlay de la pantalla",
-            ],
-            (_, Ask::Password) => &[
-                "--entry",
-                "--hide-text",
-                "--text=Contraseña AirPlay de la pantalla",
-            ],
-        };
-        if let Ok(child) = Command::new(app)
-            .args(["--title", "AirArco"])
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-        {
-            return Ok(child);
-        }
-    }
-    bail!("Instala KDialog o Zenity para abrir el selector.")
-}
-
-#[cfg(windows)]
-fn open(kind: Ask) -> Result<Child> {
-    use std::os::windows::process::CommandExt;
-    let script = include_str!("dialogs.ps1");
-    let mode = match kind {
-        Ask::File => "file",
-        Ask::Url => "url",
-        Ask::Pin => "pin",
-        Ask::Password => "password",
-    };
-    // Only ASCII constants enter the command. Limit lookup to the system binary.
-    let system =
-        std::env::var_os("SystemRoot").ok_or_else(|| anyhow::anyhow!("Falta SystemRoot."))?;
-    let exe =
-        std::path::PathBuf::from(system).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-    Ok(Command::new(exe)
-        .args(["-NoProfile", "-NonInteractive", "-STA", "-Command", script])
-        .env("AIRARCO_DIALOG", mode)
-        .creation_flags(0x08000000)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?)
-}
-
-pub(super) fn ask(kind: Ask, stop: &AtomicBool) -> Result<Option<String>> {
+pub(super) fn ask(kind: Ask, target: &str, stop: &AtomicBool) -> Result<Option<String>> {
     if stop.load(Ordering::Acquire) {
         return Ok(None);
     }
-    let mut child = open(kind)?;
-    // Drain even very long URLs while the dialog exits.
-    let mut out = child.stdout.take().unwrap();
+    let mut child = Command::new(std::env::current_exe()?)
+        .arg("--prompt")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(&serde_json::to_vec(&(kind, target))?)?;
+    let out = child.stdout.take().unwrap();
     let read = thread::spawn(move || {
-        use std::io::Read;
-        let mut s = String::new();
-        out.read_to_string(&mut s).map(|_| s)
+        let mut response = String::new();
+        out.take(131072)
+            .read_to_string(&mut response)
+            .map(|_| response)
     });
     let status = loop {
         if let Some(status) = child.try_wait()? {
@@ -101,17 +48,16 @@ pub(super) fn ask(kind: Ask, stop: &AtomicBool) -> Result<Option<String>> {
             let _ = child.wait();
             return Ok(None);
         }
-        thread::sleep(Duration::from_millis(100));
+        thread::sleep(Duration::from_millis(75));
     };
     let value = read
         .join()
         .map_err(|_| anyhow::anyhow!("No se pudo leer la respuesta."))??;
     if !status.success() {
-        if status.code() == Some(1) {
-            return Ok(None);
-        }
         bail!("No se pudo abrir el diálogo de AirArco.");
     }
-    let value = value.trim_end_matches(['\n', '\r']);
-    Ok((!value.is_empty()).then(|| value.to_owned()))
+    if value.trim().is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(serde_json::from_str(&value)?))
 }

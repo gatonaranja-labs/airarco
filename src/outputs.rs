@@ -5,6 +5,64 @@ use gpui::{prelude::*, *};
 use std::{cell::Cell, rc::Rc};
 
 impl Panel {
+    pub(super) fn destinations(
+        &self,
+        mut list: Div,
+        devices: &[Device],
+        video: &crate::video::View,
+        send: impl Fn(crate::video::Request) + Copy + 'static,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        if !self.selecting {
+            if let Some(warning) = &video.warning {
+                list = list.child(text(warning.clone(), 13., 0xffd6a2));
+            } else if !video.active && !video.status.is_empty() {
+                list = list.child(text(video.status.clone(), 13., ACCENT));
+            }
+        }
+        let mut rows = video.destinations(devices);
+        rows.sort_by_key(|row| {
+            !row.display
+                .is_some_and(|d| video.selected.as_ref() == Some(&d.id))
+        });
+        for (i, row) in rows.into_iter().enumerate() {
+            if !self.selecting
+                && let Some(display) = row.display
+            {
+                let mut tile = screen_row(display, i, video, row.speaker.is_some(), send);
+                if let Some((index, speaker)) = row.speaker {
+                    let id = speaker.id.clone();
+                    tile = tile
+                        .child(
+                            crate::ui::row()
+                                .id(("tv-audio", index))
+                                .w_full()
+                                .gap(px(6.))
+                                .cursor_pointer()
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.choose(id.clone(), cx)),
+                                )
+                                .child(icon("speaker", 15., DIM))
+                                .child(text(
+                                    if speaker.active {
+                                        "Audio activo"
+                                    } else {
+                                        "Reproducir audio aquí"
+                                    },
+                                    13.,
+                                    if speaker.active { ACCENT } else { WHITE },
+                                )),
+                        )
+                        .child(self.slider(speaker, index, cx));
+                }
+                list = list.child(tile);
+            } else if let Some((index, d)) = row.speaker {
+                list = list.child(self.device(d, index, cx));
+            }
+        }
+        list
+    }
+
     pub(super) fn drag_to(&mut self, x: Pixels, cx: &mut Context<Self>) {
         if let Some((_, rect, v)) = &mut self.drag {
             *v = (((x - rect.origin.x) / rect.size.width).clamp(0., 1.) * 100.).round() as u8;

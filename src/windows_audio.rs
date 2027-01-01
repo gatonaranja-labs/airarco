@@ -2,6 +2,7 @@
 //! the tray, and only an explicit Route command starts capturing audio.
 use crate::{
     device::Device,
+    discovery,
     sender::{self, Session, Target},
     sonos, windows_capture as capture,
 };
@@ -10,7 +11,6 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     env, fs,
-    net::SocketAddr,
     path::{Path, PathBuf},
     sync::{
         Arc, OnceLock,
@@ -73,71 +73,39 @@ struct Discovery {
     sources: Vec<(String, String)>,
 }
 
-fn receiver(d: &tvpipe::Device) -> Option<(Device, Target)> {
-    let service = d.airplay.as_ref().or(d.raop.as_ref())?;
-    let advertised_audio = service
-        .features
-        .as_deref()
-        .and_then(|bits| {
-            let low = bits.split(',').next()?.trim_start_matches("0x");
-            u32::from_str_radix(low, 16).ok()
-        })
-        .is_some_and(|bits| bits & (1 << 9) != 0);
-    if d.raop.is_none() && !advertised_audio
-        || d.name.is_empty()
-        || d.name.chars().any(char::is_control)
-    {
+fn receiver(d: &discovery::Receiver) -> Option<(Device, Target)> {
+    if d.restricted || (!d.raop && !d.features.contains(cidermill_airplay::Features::AUDIO)) {
         return None;
     }
-    let addr: SocketAddr = service.endpoint.address.parse().ok()?;
-    let SocketAddr::V4(v4) = addr else {
+    let std::net::SocketAddr::V4(addr) = d.addr else {
         return None;
     };
-    let ip = *v4.ip();
-    if addr.port() == 0 || !(ip.is_private() || ip.is_link_local()) {
-        return None;
-    }
-    let label = d
-        .raop
-        .as_ref()
-        .and_then(|r| r.endpoint.instance.split_once('@'))
-        .map(|x| x.0);
-    let mac = label
-        .or(service.deviceid.as_deref())
-        .unwrap_or_default()
-        .replace([':', '-'], "")
-        .to_ascii_uppercase();
-    let mac = if mac.len() == 12 && mac.bytes().all(|c| c.is_ascii_hexdigit()) {
-        mac
-    } else {
-        String::new()
-    };
-    let id = if mac.is_empty() {
+    let id = if d.mac.is_empty() {
         addr.to_string()
     } else {
-        mac.clone()
+        d.mac.clone()
     };
     Some((
         Device {
             id,
             title: d.name.clone(),
             air: true,
-            ip: Some(ip),
-            mac,
-            model: d.model.clone().unwrap_or_default(),
+            ip: Some(*addr.ip()),
+            mac: d.mac.clone(),
+            model: d.model.clone(),
             volume: 100,
             ..Device::default()
         },
         Target {
-            addr,
-            modern: d.airplay.is_some(),
+            addr: d.addr,
+            modern: !d.raop,
         },
     ))
 }
 
 fn discover() -> Result<Discovery> {
-    let found = tvpipe::discover_with(&tvpipe::Options::new(), Duration::from_secs(3))
-        .context("No se pudo buscar altavoces AirPlay.")?;
+    let found =
+        discovery::scan(Duration::from_secs(3)).context("No se pudo buscar altavoces AirPlay.")?;
     let mut speakers: Vec<_> = found.iter().filter_map(receiver).collect();
     let mut seen = HashSet::new();
     speakers.retain(|(d, _)| seen.insert(d.id.clone()));
@@ -561,44 +529,25 @@ impl Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
-
-    fn advertisement(ip: &str, ap2: bool, legacy: bool, features: &str) -> tvpipe::Device {
-        let mut info = json!({"name":"Room","model":"Sonos","addresses":[ip]});
-        for (name, port, instance, enabled) in [
-            ("airplay", 7000, "Room", ap2),
-            ("raop", 5000, "aabbccddeeff@Room", legacy),
-        ] {
-            if enabled {
-                info[name] = json!({
-                    "host":"Room.local","instance":instance,"port":port,
-                    "address":format!("{ip}:{port}"), "features":features,
-                    "deviceid":"aa:bb:cc:dd:ee:ff"
-                });
-            }
+    #[test]
+    fn selects_the_advertised_audio_protocol() {
+        for legacy in [true, false] {
+            let d = discovery::Receiver::parse(
+                "Room",
+                "192.168.1.4:7000".parse().unwrap(),
+                legacy,
+                |k| (k == "features").then(|| "0x200".into()),
+            )
+            .unwrap();
+            assert_eq!(receiver(&d).unwrap().1.modern, !legacy);
+            assert!(
+                receiver(&discovery::Receiver {
+                    restricted: true,
+                    ..d
+                })
+                .is_none()
+            );
         }
-        tvpipe::Device::from_json(&info.to_string()).unwrap()
-    }
-
-    #[test]
-    fn combined_advertisement_has_one_room_and_prefers_encrypted_audio() {
-        let ip = "192.168.1.4";
-        let (room, dest) = receiver(&advertisement(ip, true, true, "0x200,0x0")).unwrap();
-        assert_eq!(room.mac, "AABBCCDDEEFF");
-        assert!(dest.modern);
-        assert_eq!(dest.addr.port(), 7000);
-        let (speaker, classic) = receiver(&advertisement(ip, false, true, "")).unwrap();
-        assert_eq!(room.id, speaker.id);
-        assert!(!classic.modern);
-        assert_eq!(classic.addr.port(), 5000);
-        assert!(receiver(&advertisement(ip, true, false, "0x200,0x0")).is_some());
-    }
-
-    #[test]
-    fn ignores_video_only_and_off_network_endpoints() {
-        assert!(receiver(&advertisement("192.168.1.4", true, false, "0x80")).is_none());
-        assert!(receiver(&advertisement("203.0.113.3", true, true, "0x200")).is_none());
-        assert!(receiver(&advertisement("127.0.0.1", false, true, "")).is_none());
     }
 
     #[test]

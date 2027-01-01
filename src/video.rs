@@ -3,8 +3,19 @@
 #[cfg(target_os = "linux")]
 mod avahi;
 mod dialogs;
+mod http;
+mod media;
+mod mirror;
+mod pairing;
+mod playback;
+pub(crate) mod prompt;
+#[cfg(test)]
+mod receiver_test;
+mod share;
+mod wire;
+use crate::discovery;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
@@ -15,13 +26,18 @@ use std::{
     thread,
     time::Duration,
 };
-use tvpipe::{Input, Options, Storage};
+
 use url::Url;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Display {
     pub name: String,
-    endpoint: String,
+    endpoint: std::net::SocketAddr,
+    pub id: String,
+    password: bool,
+    modern: bool,
+    direct: bool,
+    pub mirror: bool,
     pub model: String,
     pub paired: bool,
     pub pin: bool,
@@ -40,7 +56,7 @@ pub enum Mode {
 pub enum Request {
     Scan,
     Select(String),
-    Start(Mode),
+    Start(String, Mode),
     Stop,
 }
 
@@ -54,73 +70,238 @@ pub struct View {
     pub warning: Option<String>,
 }
 
-fn options() -> Options {
-    Options::new().storage(Storage::app("airarco"))
+enum Input {
+    File(PathBuf),
+    Url(String),
 }
 
-fn include_display(d: &tvpipe::Device) -> Option<Display> {
-    let service = d.airplay.as_ref()?;
-    if !service.mirroring || d.name.is_empty() || d.name.chars().any(char::is_control) {
+fn include_display(d: discovery::Receiver) -> Option<Display> {
+    use cidermill_airplay::Features;
+    if !d.supports_video() {
         return None;
     }
+    let direct = d.features.contains(Features::VIDEO_V1);
+    let mirror = d.features.contains(Features::SCREEN);
+    let modern = !direct
+        || d.features
+            .contains(Features::CORE_UTILS_PAIRING_AND_ENCRYPTION)
+        || d.features.contains(Features::HK_PAIRING_AND_ACCESS_CONTROL);
+    let id = if d.mac.is_empty() {
+        d.addr.to_string()
+    } else {
+        d.mac
+    };
+    let id = format!("{}-{id}", if modern { "hap" } else { "legacy" });
     Some(Display {
-        name: d.name.clone(),
-        endpoint: service.endpoint.address.clone(),
-        model: service.model.clone().unwrap_or_else(|| "AirPlay".into()),
-        paired: service.paired.unwrap_or(false),
-        pin: service.pin || service.password,
-        restricted: service.home_only,
+        name: d.name,
+        endpoint: d.addr,
+        model: if d.model.is_empty() {
+            "AirPlay".into()
+        } else {
+            d.model
+        },
+        pin: d.pin || d.password,
+        password: d.password,
+        restricted: d.restricted,
+        paired: pairing::path(&id).is_ok_and(|p| p.is_file()),
+        id,
+        modern,
+        direct,
+        mirror: mirror && modern,
     })
 }
 
 pub fn discover() -> Result<Vec<Display>> {
     #[cfg(target_os = "linux")]
     let avahi = thread::spawn(|| crate::config::run("avahi-browse", &["-rtpk", "_airplay._tcp"]));
-    let found = tvpipe::discover_with(&options(), Duration::from_secs(3));
-    let mut devices: Vec<_> = found
-        .as_ref()
-        .into_iter()
-        .flatten()
-        .filter_map(include_display)
-        .collect();
+    let found = discovery::scan(Duration::from_secs(3));
+    let failed = found.is_err();
+    let records = found.unwrap_or_default();
     #[cfg(target_os = "linux")]
-    if let Ok(Ok(records)) = avahi.join() {
-        devices.extend(records.lines().filter_map(avahi::parse));
+    let mut records = records;
+    #[cfg(target_os = "linux")]
+    if let Ok(Ok(lines)) = avahi.join() {
+        for record in lines.lines().filter_map(avahi::parse) {
+            if let Some(known) = records.iter_mut().find(|d| d.addr == record.addr) {
+                known.restricted |= record.restricted;
+            } else {
+                records.push(record);
+            }
+        }
     }
-    if devices.is_empty() && found.is_err() {
-        bail!("No se pudo buscar pantallas.")
+    let mut devices: Vec<_> = records.into_iter().filter_map(include_display).collect();
+    ensure!(
+        !failed || !devices.is_empty(),
+        "No se pudo buscar pantallas."
+    );
+    devices.sort_by(|a, b| (&a.name, a.endpoint).cmp(&(&b.name, b.endpoint)));
+    let mut ids = std::collections::HashSet::new();
+    devices.retain(|d| ids.insert(d.id.clone()));
+    let mut counts = std::collections::HashMap::new();
+    for d in &devices {
+        *counts.entry(d.name.clone()).or_insert(0) += 1;
     }
-    devices.sort_by(|a, b| a.name.cmp(&b.name));
-    devices.dedup_by(|a, b| a.name == b.name);
+    for d in &mut devices {
+        if counts[&d.name] > 1 {
+            d.name = format!("{} · {}", d.name, d.endpoint);
+        }
+    }
     Ok(devices)
+}
+#[derive(Clone)]
+pub enum Choice {
+    Audio(String),
+    Video(Request),
+}
+
+#[derive(Clone)]
+pub struct MenuDevice {
+    pub label: String,
+    pub actions: Vec<(&'static str, Choice)>,
+    pub screen: bool,
 }
 
 impl View {
-    pub fn selected(&self) -> Option<&Display> {
-        self.devices
-            .iter()
-            .find(|d| Some(&d.name) == self.selected.as_ref())
-    }
-
-    fn replace(&mut self, mut devices: Vec<Display>) {
-        // Avahi does not report our local pairing store. Preserve verified
-        // status while this particular endpoint is still present.
-        for device in &mut devices {
-            device.paired |= self.devices.iter().any(|old| {
-                old.paired && device.name == old.name && device.endpoint == old.endpoint
-            });
-        }
-        self.devices = devices;
-        if self.selected().is_none() && !self.active {
-            self.selected = match self.devices.as_slice() {
-                [only] if !only.restricted => Some(only.name.clone()),
-                _ => None,
-            };
-        }
-        self.scanning = false;
+    pub fn menu(&self, devices: &[crate::device::Device]) -> Vec<MenuDevice> {
+        let mut rows = self.destinations(devices);
+        rows.extend(
+            devices
+                .iter()
+                .enumerate()
+                .filter(|(_, d)| !d.air)
+                .map(|s| Destination {
+                    speaker: Some(s),
+                    display: None,
+                }),
+        );
+        rows.into_iter()
+            .map(|row| {
+                let mut actions = Vec::new();
+                let mut label = String::new();
+                let mut active = false;
+                if let Some((_, d)) = row.speaker {
+                    label = d.title.clone();
+                    active = d.active;
+                    actions.push(("Reproducir audio", Choice::Audio(d.id.clone())));
+                }
+                if let Some(d) = row.display {
+                    let status = if d.restricted {
+                        "Solo Casa"
+                    } else if d.needs_pairing() {
+                        "Enlazar"
+                    } else {
+                        "Vídeo"
+                    };
+                    label = format!("{} · {status}", d.name);
+                    if self.active {
+                        if self.selected.as_ref() == Some(&d.id) {
+                            active = true;
+                            actions.push(("Detener vídeo", Choice::Video(Request::Stop)));
+                        }
+                    } else {
+                        for (label, mode) in d.actions() {
+                            actions
+                                .push((label, Choice::Video(Request::Start(d.id.clone(), mode))));
+                        }
+                    }
+                }
+                if active {
+                    label.insert_str(0, "✓  ");
+                }
+                MenuDevice {
+                    label,
+                    actions,
+                    screen: row.display.is_some(),
+                }
+            })
+            .collect()
     }
 }
 
+impl Display {
+    pub fn needs_pairing(&self) -> bool {
+        !self.paired && !self.restricted && (self.pin || self.modern)
+    }
+    pub fn actions(&self) -> Vec<(&'static str, Mode)> {
+        if self.restricted {
+            return vec![];
+        }
+        let mut actions = vec![("Abrir archivo", Mode::File), ("Abrir enlace", Mode::Url)];
+        if self.mirror {
+            actions.push(("Duplicar pantalla", Mode::Mirror));
+        }
+        actions.push((
+            if self.paired {
+                "Volver a enlazar"
+            } else {
+                "Enlazar pantalla"
+            },
+            Mode::Pair,
+        ));
+        actions
+    }
+    fn matches(&self, d: &crate::device::Device) -> bool {
+        if !d.air {
+            return false;
+        }
+        let mac = self.id.split_once('-').map(|(_, m)| m).unwrap_or("");
+        if mac.len() == 12 && !d.mac.is_empty() {
+            return mac.eq_ignore_ascii_case(&d.mac.replace([':', '-'], ""));
+        }
+        d.ip.is_some_and(|ip| self.endpoint.ip() == ip)
+    }
+}
+
+pub struct Destination<'a> {
+    pub speaker: Option<(usize, &'a crate::device::Device)>,
+    pub display: Option<&'a Display>,
+}
+
+impl View {
+    // An audio and video service for the same hardware share a single row.
+    // Friendly names are not identities, two rooms can use the same name.
+    pub fn destinations<'a>(&'a self, audio: &'a [crate::device::Device]) -> Vec<Destination<'a>> {
+        let mut rows: Vec<_> = audio
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| d.air)
+            .map(|d| Destination {
+                speaker: Some(d),
+                display: None,
+            })
+            .collect();
+        for display in &self.devices {
+            if let Some(row) = rows
+                .iter_mut()
+                .find(|r| r.display.is_none() && r.speaker.is_some_and(|(_, d)| display.matches(d)))
+            {
+                row.display = Some(display);
+            } else {
+                rows.push(Destination {
+                    speaker: None,
+                    display: Some(display),
+                });
+            }
+        }
+        rows
+    }
+    pub fn selected(&self) -> Option<&Display> {
+        self.devices
+            .iter()
+            .find(|d| Some(&d.id) == self.selected.as_ref())
+    }
+
+    fn replace(&mut self, devices: Vec<Display>) {
+        self.scanning = false;
+        if self.active {
+            return;
+        }
+        self.devices = devices;
+        if self.selected().is_none_or(|d| d.restricted) {
+            self.selected = None;
+        }
+    }
+}
 fn url_input(raw: &str) -> Result<Input> {
     let raw = raw.trim();
     let invalid = "Usa un enlace directo HTTP o HTTPS sin credenciales.";
@@ -136,36 +317,15 @@ fn url_input(raw: &str) -> Result<Input> {
             && url.password().is_none(),
         invalid
     );
-    Ok(Input::url(url.to_string()))
+    Ok(Input::Url(url.to_string()))
 }
 
 fn file_input(path: &Path) -> Result<Input> {
     ensure!(path.is_file(), "Elige un archivo de vídeo local.");
-    Ok(Input::path(
+    Ok(Input::File(
         path.canonicalize()
             .context("No se pudo abrir el archivo.")?,
     ))
-}
-
-fn friendly(e: &tvpipe::Error) -> &'static str {
-    eprintln!(
-        "AirArco video: {:?} ({})",
-        e.kind(),
-        e.code().unwrap_or("unspecified")
-    );
-    match e.code() {
-        Some("fairplay-required") => "Esta pantalla exige FairPlay. No se admite en esta versión.",
-        Some("ffmpeg-missing") => "Instala FFmpeg para abrir este vídeo.",
-        Some("pairing-required") => "Enlaza la pantalla y vuelve a intentarlo.",
-        Some("pin-missing") => "Enlace cancelado.",
-        _ if e.kind() == tvpipe::ErrorKind::Timeout => {
-            "La pantalla no respondió. Actívala y comprueba que AirPlay esté disponible."
-        }
-        _ if e.kind() == tvpipe::ErrorKind::Auth => {
-            "La pantalla rechazó el enlace. Revisa el código y los permisos de AirPlay."
-        }
-        _ => "No se pudo transmitir. Comprueba la pantalla, el formato y FFmpeg.",
-    }
 }
 
 type Update = dyn Fn(View) + Send + Sync;
@@ -225,18 +385,24 @@ impl Controller {
                     });
                 });
             }
-            Request::Select(name) => {
-                if !v.devices.iter().any(|d| d.name == name && !d.restricted) {
+            Request::Select(id) => {
+                if !v.devices.iter().any(|d| d.id == id && !d.restricted) {
                     return;
                 }
-                v.selected = Some(name);
+                v.selected = (v.selected.as_ref() != Some(&id)).then_some(id);
                 v.warning = None;
                 v.status.clear();
             }
-            Request::Start(mode) => {
-                let Some(display) = v.selected().filter(|d| !d.restricted).cloned() else {
+            Request::Start(id, mode) => {
+                let Some(display) = v
+                    .devices
+                    .iter()
+                    .find(|d| d.id == id && !d.restricted && (mode != Mode::Mirror || d.mirror))
+                    .cloned()
+                else {
                     return;
                 };
+                v.selected = Some(id);
                 v.active = true;
                 v.warning = None;
                 v.status = "Preparando…".into();
@@ -272,18 +438,6 @@ impl Controller {
         self.cancel.load(Ordering::Acquire)
     }
 
-    fn pin(&self, req: &tvpipe::PinRequest) -> Option<String> {
-        self.progress("Esperando autorización…");
-        let ask = if req.password {
-            dialogs::Ask::Password
-        } else {
-            dialogs::Ask::Pin
-        };
-        let result = dialogs::ask(ask, &self.cancel);
-        self.progress("Verificando enlace…");
-        result.ok().flatten()
-    }
-
     fn run(&self, display: &Display, mode: Mode, supplied: Option<Input>) -> Result<&'static str> {
         let input = match (mode, supplied) {
             (_, Some(i)) => Some(i),
@@ -293,7 +447,7 @@ impl Controller {
                 } else {
                     dialogs::Ask::Url
                 };
-                let Some(value) = dialogs::ask(ask, &self.cancel)? else {
+                let Some(value) = dialogs::ask(ask, &display.name, &self.cancel)? else {
                     return Ok("");
                 };
                 Some(if mode == Mode::File {
@@ -307,92 +461,100 @@ impl Controller {
         if self.cancelled() {
             return Ok("");
         }
-        let me = self.clone();
-        let opts = options()
-            .to(format!("airplay:{}", display.endpoint))
-            .on_pin(move |req| me.pin(req));
-        if mode == Mode::Pair {
-            self.progress("Enlazando pantalla…");
-            tvpipe::pair_with(&display.endpoint, &opts, |req| self.pin(req))
-                .map_err(|e| anyhow::anyhow!(friendly(&e)))?;
+        ensure!(!display.restricted, "Solo miembros de Casa.");
+        ensure!(
+            mode != Mode::Mirror || display.mirror,
+            "La pantalla no anuncia duplicación compatible."
+        );
+        let path = pairing::path(&display.id)?;
+        self.progress("Conectando…");
+        let channel = pairing::authorized(display, &path, mode == Mode::Pair, || {
+            self.progress("Esperando autorización…");
+            let reply = dialogs::ask(
+                if display.password {
+                    dialogs::Ask::Password
+                } else {
+                    dialogs::Ask::Pin
+                },
+                &display.name,
+                &self.cancel,
+            );
+            self.progress("Verificando enlace…");
+            reply
+        })?;
+        let Some(channel) = channel else {
+            return Ok("");
+        };
+        if path.is_file() {
             self.change(|v| {
                 for d in &mut v.devices {
-                    if d.name == display.name {
+                    if d.id == display.id {
                         d.paired = true;
                     }
                 }
             });
-            return Ok("Pantalla enlazada.");
         }
         if self.cancelled() {
             return Ok("");
         }
-        // A PIN flag is only a hint. Try the saved authorization first.
-        // play() handles pairing on demand. share() reports it asynchronously.
-        let mut retry = mode == Mode::Mirror;
-        let mut input = input;
-        let end = loop {
-            self.progress("Conectando…");
-            let session = match input.take() {
-                Some(i) => tvpipe::play(i, opts.clone()),
-                None => {
-                    self.progress("Elige qué compartir en el navegador.");
-                    tvpipe::share(None, opts.clone().open_share_page(cfg!(windows)))
-                }
-            }
-            .map_err(|e| anyhow::anyhow!(friendly(&e)))?;
-            #[cfg(target_os = "linux")]
-            let opener = if mode == Mode::Mirror && !self.cancelled() {
-                session.share_url().map(open_share_page).transpose()?
-            } else {
-                None
-            };
-            let mut started = false;
-            while !session.wait_timeout(Duration::from_millis(150)) {
-                if self.cancelled() {
-                    let _ = session.stop();
-                    return Ok("");
-                }
-                #[cfg(target_os = "linux")]
-                if !started
-                    && opener
-                        .as_ref()
-                        .is_some_and(|r| matches!(r.try_recv(), Ok(false)))
-                {
-                    let _ = session.stop();
-                    bail!("No se pudo abrir el navegador. Comprueba el navegador predeterminado.");
-                }
-                if !started && session.started().is_some() {
-                    started = true;
-                    self.progress(if mode == Mode::Mirror {
-                        "Compartiendo pantalla"
-                    } else {
-                        "Transmitiendo vídeo"
-                    });
-                }
-            }
-            match session.wait() {
-                Ok(end) => break end,
-                Err(e) if retry && e.code() == Some("pairing-required") && !self.cancelled() => {
-                    retry = false;
-                    self.run(display, Mode::Pair, None)?;
-                    if self.cancelled() {
-                        return Ok("");
-                    }
-                }
-                Err(e) => bail!(friendly(&e)),
-            }
-        };
-        match end.reason {
-            tvpipe::events::EndReason::Error => bail!("No se pudo reproducir el contenido."),
-            tvpipe::events::EndReason::ReceiversGone => {
-                bail!("Se perdió la conexión con la pantalla.")
-            }
-            _ => Ok("Transmisión finalizada."),
+        if mode == Mode::Pair {
+            return Ok("Pantalla enlazada.");
         }
+        match input {
+            Some(source) if display.direct => {
+                playback::play(self, channel, display.endpoint.ip(), source)?
+            }
+            Some(source) => {
+                self.progress("Preparando vídeo…");
+                let movie = media::Movie::open(source)?;
+                if !self.cancelled() {
+                    movie.send(self, channel, display.endpoint)?;
+                }
+            }
+            None => {
+                // Do not keep a control connection idle during browser consent.
+                drop(channel);
+                share::run(
+                    self,
+                    || {
+                        pairing::authorized(display, &path, false, || Ok(None))?
+                            .context("Vuelve a enlazar la pantalla.")
+                    },
+                    display.endpoint,
+                )?;
+            }
+        }
+        Ok("Transmisión finalizada.")
     }
 }
 
+#[cfg(windows)]
+fn open_share_page(url: String) -> Result<std::sync::mpsc::Receiver<bool>> {
+    use windows_sys::{
+        Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+        core::w,
+    };
+    ensure!(
+        url.starts_with("http://127.0.0.1:"),
+        "Página de captura no válida."
+    );
+    let link: Vec<_> = url.encode_utf16().chain([0]).collect();
+    // SAFETY: link remains a null-terminated UTF-16 string for this call.
+    let status = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            w!("open"),
+            link.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    ensure!(status as isize > 32, "No se pudo abrir el navegador.");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _ = tx.send(true);
+    Ok(rx)
+}
 #[cfg(target_os = "linux")]
 fn open_share_page(url: String) -> Result<std::sync::mpsc::Receiver<bool>> {
     use std::process::{Command, Stdio};
@@ -448,7 +610,6 @@ pub fn command(args: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tvpipe::PlayerOptions;
 
     #[test]
     fn web_sources_are_only_direct_http_requests() {
@@ -475,7 +636,12 @@ mod tests {
     fn device(name: &str) -> Display {
         Display {
             name: name.into(),
-            endpoint: "192.0.2.5:7000".into(),
+            endpoint: "192.0.2.5:7000".parse().unwrap(),
+            id: name.to_owned(),
+            password: false,
+            direct: true,
+            modern: true,
+            mirror: true,
             model: "TV".into(),
             paired: false,
             pin: false,
@@ -483,15 +649,46 @@ mod tests {
         }
     }
     #[test]
+    fn combines_capabilities_by_identity_and_keeps_audio_choices() {
+        let mut d = device("Sala");
+        d.id = "hap-001122334455".into();
+        assert!(d.needs_pairing());
+        d.paired = true;
+        assert!(!d.needs_pairing());
+        let view = View {
+            devices: vec![d],
+            ..Default::default()
+        };
+        let mut speaker = crate::device::Device {
+            title: "Sala".into(),
+            air: true,
+            mac: "55:44:33:22:11:00".into(),
+            ..Default::default()
+        };
+        assert_eq!(view.destinations(&[speaker.clone()]).len(), 2);
+        speaker.mac = "00:11:22:33:44:55".into();
+        let speakers = [speaker];
+        let rows = view.destinations(&speakers);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].display.is_some() && rows[0].speaker.is_some());
+        let menu = view.menu(&speakers);
+        assert_eq!(menu.len(), 1);
+        assert!(matches!(menu[0].actions[0].1, Choice::Audio(_)));
+        assert!(menu[0].actions.iter().any(|(_,action)| matches!(action,Choice::Video(Request::Start(target,Mode::File)) if target=="hap-001122334455")));
+    }
+
+    #[test]
     fn selection_tracks_refresh_and_respects_restricted_displays() {
         let mut view = View::default();
         view.replace(vec![device("Sala")]);
-        assert_eq!(view.selected.as_deref(), Some("Sala"));
+        assert!(view.selected.is_none());
+        view.selected = Some("Sala".into());
         view.replace(vec![device("TV"), device("Sala")]);
         assert_eq!(view.selected.as_deref(), Some("Sala"));
-        view.devices[1].paired = true;
-        view.replace(vec![device("Sala")]);
-        assert!(view.devices[0].paired);
+        let mut updated = device("Sala");
+        updated.name = "Salón".into();
+        view.replace(vec![updated]);
+        assert_eq!(view.selected().unwrap().name, "Salón");
         let mut locked = device("TV");
         locked.restricted = true;
         view.replace(vec![locked]);
@@ -499,51 +696,59 @@ mod tests {
         let controller = Controller::new(|_| {});
         *controller.view.lock().unwrap() = view;
         controller.request(Request::Select("TV".into()));
-        controller.request(Request::Start(Mode::Mirror));
+        controller.request(Request::Start("TV".into(), Mode::Mirror));
         assert!(!controller.view.lock().unwrap().active);
     }
 
-    fn local_options() -> Options {
-        Options::new()
-            .storage(Storage::memory())
-            .player(PlayerOptions::new().open(false).wait_for_viewer(false))
-    }
-
     #[test]
-    #[ignore = "uses only loopback and the silent test fixture generated by tests/video.sh"]
-    fn local_and_http_video_reach_a_player() {
-        let path = PathBuf::from(std::env::var_os("AIRARCO_VIDEO_FILE").unwrap());
-        let direct = std::env::var("AIRARCO_VIDEO_URL").unwrap();
-        for source in [file_input(&path).unwrap(), url_input(&direct).unwrap()] {
-            let session = tvpipe::preview(Some(source), local_options()).unwrap();
-            assert!(session.wait_timeout(Duration::from_secs(15)));
-            let end = session.wait().unwrap();
-            assert_eq!(end.reason, tvpipe::events::EndReason::Eof);
+    #[ignore = "uses the local media fixture from tests/video.sh"]
+    fn local_and_http_h264_and_audio_are_ready_for_airplay() {
+        use media::{Frame, Movie};
+        let local = std::env::var_os("AIRARCO_VIDEO_FILE").unwrap();
+        let url = std::env::var("AIRARCO_VIDEO_URL").unwrap();
+        for source in [
+            file_input(Path::new(&local)).unwrap(),
+            url_input(&url).unwrap(),
+        ] {
+            let mut movie = Movie::open(source).unwrap();
+            let (mut video, mut audio) = (0, 0);
+            while let Some((_, frame)) = movie.next().unwrap() {
+                match frame {
+                    Frame::Video(data) => {
+                        assert!(data.starts_with(&[0, 0, 0, 1]));
+                        video += 1;
+                    }
+                    Frame::Audio(samples) => audio += samples.len() / 2,
+                }
+            }
+            assert_eq!(video, 48);
+            assert!((86000..92000).contains(&audio), "{audio}");
         }
     }
-
     #[test]
-    #[ignore = "opens a browser capture page on loopback without capturing anything"]
-    fn screen_sharing_waits_for_consent() {
+    fn capture_page_waits_for_explicit_consent() {
         use std::io::{Read, Write};
-        let session = tvpipe::share(None, local_options().to("browser")).unwrap();
-        let url = Url::parse(&session.share_url().expect("share page")).unwrap();
-        assert!(matches!(url.host_str(), Some("127.0.0.1" | "localhost")));
-        let mut socket = std::net::TcpStream::connect(("127.0.0.1", url.port().unwrap())).unwrap();
+        let page = share::Page::new().unwrap();
+        let url = Url::parse(&page.url()).unwrap();
+        assert_eq!(url.host_str(), Some("127.0.0.1"));
+        let addr = ("127.0.0.1", url.port().unwrap());
+        let mut socket = std::net::TcpStream::connect(addr).unwrap();
         socket
-            .set_read_timeout(Some(Duration::from_secs(4)))
+            .set_read_timeout(Some(Duration::from_secs(3)))
             .unwrap();
         write!(
             socket,
-            "GET {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
-            &url[url::Position::BeforePath..url::Position::AfterQuery],
-            url.port().unwrap()
+            "GET {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n",
+            url.path(),
+            addr.1
         )
         .unwrap();
-        let mut buf = [0; 128];
-        let n = socket.read(&mut buf).unwrap();
-        assert!(String::from_utf8_lossy(&buf[..n]).contains("200 OK"));
-        assert!(session.started().is_none());
-        let _ = session.stop();
+        assert!(page.accept().unwrap().is_none());
+        let mut text = String::new();
+        socket.read_to_string(&mut text).unwrap();
+        assert!(text.starts_with("HTTP/1.1 200 OK"));
+        assert!(text.contains("getDisplayMedia") && text.contains("button.onclick"));
+        assert!(text.contains("frame-ancestors 'none'"));
+        assert!(!text.contains("https://"));
     }
 }

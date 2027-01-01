@@ -46,7 +46,7 @@ struct Tray {
     status: Status,
     tone: PanelTone,
     updates: View,
-    casting: bool,
+    video: video::View,
 }
 impl Tray {
     fn action(label: String, action: Action) -> MenuItem<Self> {
@@ -104,15 +104,41 @@ impl ksni::Tray for Tray {
             .into(),
             MenuItem::Separator,
         ];
-        for d in &self.status.devices {
-            items.push(Self::action(
-                format!(
-                    "{}{}",
-                    if d.active { "✓  " } else { "" },
-                    d.title.replace('_', "__")
-                ),
-                Action::Route(vec![d.id.clone()], true),
-            ));
+        for device in self.video.menu(&self.status.devices) {
+            let label = device.label.replace('_', "__");
+            let mut entries = Vec::new();
+            for (name, action) in device.actions {
+                let title = if device.screen {
+                    name.to_owned()
+                } else {
+                    label.clone()
+                };
+                entries.push(match action {
+                    video::Choice::Audio(id) => Self::action(title, Action::Route(vec![id], true)),
+                    video::Choice::Video(request) => StandardItem {
+                        label: title,
+                        activate: Box::new(move |t: &mut Self| {
+                            let _ = t.tx.send(Event::Video(request.clone()));
+                        }),
+                        ..Default::default()
+                    }
+                    .into(),
+                });
+            }
+            if device.screen {
+                items.push(
+                    ksni::menu::SubMenu {
+                        label,
+                        enabled: !entries.is_empty(),
+                        icon_name: "video-display".into(),
+                        submenu: entries,
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+            } else {
+                items.extend(entries);
+            }
         }
         let air = self.status.air();
         if self.status.managed {
@@ -127,7 +153,7 @@ impl ksni::Tray for Tray {
             ));
         }
         items.push(MenuItem::Separator);
-        if self.casting {
+        if self.video.active {
             items.push(
                 StandardItem {
                     label: "Detener vídeo".into(),
@@ -338,7 +364,7 @@ pub fn run(launch: Launch) -> Result<()> {
         status: Status::default(),
         tone: PanelTone::detect(),
         updates: updates.clone(),
-        casting: false,
+        video: video::View::default(),
     }
     .assume_sni_available(true)
     .spawn()
@@ -354,9 +380,14 @@ pub fn run(launch: Launch) -> Result<()> {
     let mut running = String::new();
     let mut retry = vec![];
     let mut refresh = Instant::now();
+    let mut screens = refresh;
     let mut prev = Status::default();
     loop {
         let now = Instant::now();
+        if now >= screens {
+            sender.request(video::Request::Scan);
+            screens = now + Duration::from_secs(45);
+        }
         if retry.first().is_some_and(|t| *t <= now) {
             retry.remove(0);
             if let Err(e) = audio::execute(Action::Reconcile) {
@@ -412,7 +443,12 @@ pub fn run(launch: Launch) -> Result<()> {
         {
             panel = None;
         }
-        let wake = retry.first().copied().unwrap_or(refresh).min(refresh);
+        let wake = retry
+            .first()
+            .copied()
+            .unwrap_or(refresh)
+            .min(refresh)
+            .min(screens);
         let interval = wake.saturating_duration_since(Instant::now());
         // Reap a closed panel promptly even when no audio device changed.
         let wait = if panel.is_some() {
@@ -421,13 +457,18 @@ pub fn run(launch: Launch) -> Result<()> {
             interval
         };
         match rx.recv_timeout(wait) {
-            Ok(Event::Open(request)) => toggle(&mut panel, &updates, &video, request)?,
+            Ok(Event::Open(request)) => {
+                if panel.is_none() {
+                    sender.request(video::Request::Scan);
+                }
+                toggle(&mut panel, &updates, &video, request)?;
+            }
             Ok(Event::Video(request)) => sender.request(request),
             Ok(Event::VideoState(state)) => {
-                if video.active != state.active
+                if (video.active != state.active || video.devices != state.devices)
                     && let Some(handle) = &handle
                 {
-                    handle.update(|t| t.casting = state.active);
+                    handle.update(|t| t.video = state.clone());
                 }
                 if state.warning != video.warning
                     && let Some(message) = &state.warning
@@ -462,6 +503,10 @@ pub fn run(launch: Launch) -> Result<()> {
             }
             Ok(Event::Act(action)) => {
                 let action = match action {
+                    Action::Refresh => {
+                        sender.request(video::Request::Scan);
+                        Action::Refresh
+                    }
                     Action::Route(ids, _) => Action::Route(ids, config::native_groups()),
                     other => other,
                 };

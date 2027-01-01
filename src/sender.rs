@@ -4,8 +4,7 @@ use anyhow::{Context, Result, bail, ensure};
 use cidermill_airplay::{
     Auth, ControlChannel, MediaSession, NtpTimestamp, OsRng, Protocol, RtpTimestamp,
     audio::{
-        Action, AlacConfig, AudioPacketizer, AudioSendConfig, AudioSendState, SendTimeline,
-        StreamFormat, StreamType, TimingMode,
+        Action, AlacConfig, AudioPacketizer, AudioSendState, SendTimeline,
         rtp::{RetransmitRequest, retransmit_reply},
     },
     pairing::TransientStyle,
@@ -19,8 +18,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-const FORMAT: StreamFormat = StreamFormat::ALAC_44100_16_STEREO;
-pub const SAMPLES: usize = FORMAT.frames_per_packet as usize * 2;
+pub use crate::realtime::SAMPLES;
+use crate::realtime::{self, FORMAT};
 const LATENCY: u32 = 44_100;
 const TIMEOUT: Duration = Duration::from_secs(4);
 
@@ -90,35 +89,7 @@ impl Session {
                 .authenticate(Auth::Transient(TransientStyle::default()), &mut OsRng)
                 .context("El receptor no permite una sesión AirPlay temporal.")?;
             let media = channel.start_media_session()?;
-            let cfg = AudioSendConfig::generate(
-                channel.connection(),
-                StreamType::Realtime,
-                FORMAT,
-                port,
-                TimingMode::Ntp,
-                &mut OsRng,
-            )
-            .with_first_timestamp(base);
-            let mut state = AudioSendState::new(cfg);
-            loop {
-                match state.poll(clock.elapsed()) {
-                    Action::Send { request, .. } => {
-                        state.on_response(&channel.session_request(request)?)?
-                    }
-                    Action::ConnectData {
-                        data_port,
-                        control_port,
-                        ..
-                    } => {
-                        peer.set_port(control_port);
-                        data.connect((ip, data_port))?;
-                        state.data_connected();
-                    }
-                    Action::StartStreaming { .. } => break,
-                    Action::Failed { reason, .. } => bail!("{reason}"),
-                    _ => bail!("Respuesta de audio AirPlay inesperada."),
-                }
-            }
+            let state = realtime::open(&mut channel, &data, port, &mut peer, clock, Some(base))?;
             Stream::Modern {
                 _session: media,
                 packetizer: state.packetizer()?,

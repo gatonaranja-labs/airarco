@@ -14,7 +14,6 @@ type Reply = (Status, Option<String>, bool);
 struct Panel {
     status: Status,
     settings: bool,
-    video_open: bool,
     video: video::View,
     updates: Option<update::View>,
     anchored: bool,
@@ -86,7 +85,11 @@ impl Panel {
                     }
                 }
                 let snapshot = audio::status(diagnostics).unwrap_or_else(|e| {
-                    notice = Some(e.to_string());
+                    notice = Some(if diagnostics {
+                        e.to_string()
+                    } else {
+                        "Audio local no disponible. Revisa Ajustes.".into()
+                    });
                     Status {
                         setup: config::check(false, crate::platform::AudioServer::detect()),
                         ..Default::default()
@@ -133,7 +136,7 @@ impl Panel {
                     .await;
                 if this
                     .update(cx, |this, _| {
-                        if this.video_open && !this.video.active {
+                        if !this.settings && !this.video.active {
                             crate::tray::video_request(video::Request::Scan);
                         }
                     })
@@ -150,7 +153,6 @@ impl Panel {
         Self {
             status: Status::default(),
             settings: false,
-            video_open: false,
             video: video::View::default(),
             updates: None,
             anchored,
@@ -188,6 +190,7 @@ impl Panel {
     fn outputs(&self, cx: &mut Context<Self>) -> Div {
         let air = self.status.air();
         let count = air.len();
+        let network = self.video.destinations(&self.status.devices).len();
         let mut list = col().w_full().gap(px(8.));
         let caption = if self.selecting {
             "Elige las salidas"
@@ -206,12 +209,15 @@ impl Panel {
                         .gap(px(6.))
                         .cursor_pointer()
                         .hover(|s| s.opacity(0.75))
-                        .on_click(cx.listener(|this, _, _, cx| this.send(Action::Refresh, cx)))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            crate::tray::video_request(video::Request::Scan);
+                            this.send(Action::Refresh, cx)
+                        }))
                         .child(text(
-                            if self.busy {
+                            if self.busy || self.video.scanning {
                                 "Buscando…".to_owned()
                             } else {
-                                format!("{count} en la red")
+                                format!("{network} en la red")
                             },
                             12.,
                             DIM,
@@ -219,7 +225,7 @@ impl Panel {
                         .child(icon("refresh", 14., DIM)),
                 ),
         );
-        if count == 0 {
+        if network == 0 && !self.video.scanning {
             list = list
                 .child(
                     col()
@@ -248,15 +254,13 @@ impl Panel {
                     })),
                 );
         }
-        for (i, d) in self
-            .status
-            .devices
-            .iter()
-            .enumerate()
-            .filter(|(_, d)| d.air)
-        {
-            list = list.child(self.device(d, i, cx));
-        }
+        list = self.destinations(
+            list,
+            &self.status.devices,
+            &self.video,
+            crate::tray::video_request,
+            cx,
+        );
         if self.status.managed || self.status.mixed {
             list = list.child(
                 pill(
@@ -497,7 +501,7 @@ impl Panel {
 }
 impl Render for Panel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let subpage = self.settings || self.video_open;
+        let subpage = self.settings;
         let head = row()
             .w_full()
             .gap(px(9.))
@@ -506,7 +510,7 @@ impl Render for Panel {
             .when(subpage, |s| {
                 s.child(round_button("back").on_click(cx.listener(|this, _, _, cx| {
                     this.settings = false;
-                    this.video_open = false;
+
                     this.notice = None;
                     cx.notify();
                 })))
@@ -519,14 +523,7 @@ impl Render for Panel {
                         s.on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move())
                     })
                     .when(subpage, |s| {
-                        s.child(
-                            text(
-                                if self.video_open { "Vídeo" } else { "Ajustes" },
-                                20.,
-                                WHITE,
-                            )
-                            .font_weight(FontWeight::SEMIBOLD),
-                        )
+                        s.child(text("Ajustes", 20., WHITE).font_weight(FontWeight::SEMIBOLD))
                     })
                     .when(!subpage, |s| {
                         s.child(
@@ -538,18 +535,6 @@ impl Render for Panel {
                         )
                     }),
             )
-            .when(!subpage && self.updates.is_some(), |s| {
-                s.child(
-                    round_button("tv")
-                        .when(self.video.active, |b| b.bg(rgba(0x63c8a068)))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.video_open = true;
-                            this.notice = None;
-                            crate::tray::video_request(video::Request::Scan);
-                            cx.notify();
-                        })),
-                )
-            })
             .when(!subpage, |s| {
                 s.child(
                     round_button("settings").on_click(cx.listener(|this, _, _, cx| {
@@ -560,9 +545,7 @@ impl Render for Panel {
                 )
             })
             .child(round_button("close").on_click(|_, window, _| window.remove_window()));
-        let body = if self.video_open {
-            controls(&self.video, crate::tray::video_request)
-        } else if self.settings {
+        let body = if self.settings {
             self.options(cx)
         } else {
             self.outputs(cx)
@@ -574,9 +557,9 @@ impl Render for Panel {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
                 if e.keystroke.key == "escape" {
-                    if this.settings || this.selecting || this.video_open {
+                    if this.settings || this.selecting {
                         this.settings = false;
-                        this.video_open = false;
+
                         this.selecting = false;
                         cx.notify();
                     } else {
@@ -604,15 +587,13 @@ impl Render for Panel {
                         .py(px(14.))
                         .gap(px(12.))
                         .rounded(px(popup::RADIUS as f32))
-                        .bg(glass(0x192f46cc, 0x071d38dc))
+                        .bg(frost())
                         .border_1()
                         .border_color(rgba(0xffffff38))
                         .child(head)
                         .child(
                             col()
-                                .id(if self.video_open {
-                                    "video-scroll"
-                                } else if self.settings {
+                                .id(if self.settings {
                                     "options-scroll"
                                 } else {
                                     "scroll"
@@ -622,10 +603,9 @@ impl Render for Panel {
                                 .overflow_y_scroll()
                                 .child(body.flex_shrink_0()),
                         )
-                        .when_some(
-                            self.notice.clone().filter(|_| !self.video_open),
-                            |s, msg| s.child(text(msg, 12., WHITE).flex_shrink_0().px(px(4.))),
-                        ),
+                        .when_some(self.notice.clone(), |s, msg| {
+                            s.child(text(msg, 12., WHITE).flex_shrink_0().px(px(4.)))
+                        }),
                 ),
             )
     }
@@ -647,10 +627,12 @@ pub fn run(click: Option<(i32, i32)>) -> anyhow::Result<()> {
             move |window, cx| {
                 window.set_window_title("AirArco");
                 let anchored = cx.compositor_name() == "Wayland"
-                    && popup::attach(window, click).unwrap_or_else(|e| {
-                        eprintln!("AirArco: {e:#}");
-                        false
-                    });
+                    && popup::attach(window, click, popup::WIDTH, popup::HEIGHT).unwrap_or_else(
+                        |e| {
+                            eprintln!("AirArco: {e:#}");
+                            false
+                        },
+                    );
                 cx.new(|cx| {
                     if click.is_some() || std::env::var_os("AIRARCO_POPUP").is_some() {
                         let mut activated = window.is_window_active();

@@ -43,6 +43,17 @@ impl AssetSource for Assets {
             "group" => {
                 r#"<rect x="2.5" y="4" width="8" height="16" rx="2.5"/><rect x="13.5" y="4" width="8" height="16" rx="2.5"/><circle cx="6.5" cy="14.5" r="1.5"/><circle cx="17.5" cy="14.5" r="1.5"/>"#
             }
+            "down" => r#"<path d="m5 9 7 7 7-7"/>"#,
+            "up" => r#"<path d="m5 15 7-7 7 7"/>"#,
+            "lock" => {
+                r#"<rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v3"/>"#
+            }
+            "link" => {
+                r#"<path d="m9 15 6-6m-5-2 3-3a5 5 0 0 1 7 7l-3 3m-3 3-3 3a5 5 0 0 1-7-7l3-3"/>"#
+            }
+            "file" => {
+                r#"<rect x="2" y="4" width="20" height="16" rx="4"/><path d="m10 9 5 3-5 3z"/>"#
+            }
             "refresh" => r#"<path d="M20 10a8 8 0 1 0-.7 6M20 4v6h-6"/>"#,
             _ => return Ok(None),
         };
@@ -130,177 +141,161 @@ pub fn pill(title: &str, primary: bool) -> Stateful<Div> {
         )
 }
 
-use crate::video::{Mode, Request, View};
+/// A single translucent surface. Compositors that support blur supply the
+/// background texture. Keep enough tint for contrast over light desktops.
+pub fn frost() -> Background {
+    glass(0x20354b9e, 0x081729bb)
+}
 
-/// A compact destination picker shared between the Linux and Windows popups.
-pub fn controls(view: &View, send: impl Fn(Request) + Clone + 'static) -> Div {
-    let mut body = col().w_full().gap(px(10.));
-    let refresh = send.clone();
-    let headline = if view.active {
-        "Destino"
-    } else if view.scanning {
-        "Buscando pantallas…"
+use crate::video::{Display, Mode, Request, View};
+
+pub fn screen_row(
+    d: &Display,
+    i: usize,
+    view: &View,
+    dual: bool,
+    send: impl Fn(Request) + Copy + 'static,
+) -> Div {
+    let id = d.id.clone();
+    let selected = view.selected.as_ref() == Some(&id);
+    let playing = selected && view.active;
+    let open = selected && !d.restricted;
+    let subtitle = if playing {
+        &view.status
+    } else if d.restricted {
+        "Solo miembros de Casa"
+    } else if dual {
+        "Audio y vídeo"
+    } else if d.mirror {
+        "Vídeo y pantalla"
     } else {
-        "Pantallas AirPlay"
+        "Vídeo"
     };
-    body = body.child(
-        row()
-            .w_full()
-            .justify_between()
-            .px(px(3.))
-            .child(text(headline, 13., DIM).font_weight(FontWeight::MEDIUM))
-            .when(!view.active, |s| {
-                s.child(
-                    round_button("refresh")
-                        .when(view.scanning, |b| b.opacity(0.4))
-                        .on_click(move |_, _, _| refresh(Request::Scan)),
-                )
-            }),
-    );
-    if view.active {
-        body = body
-            .child(
-                col()
-                    .gap(px(7.))
-                    .p(px(16.))
-                    .rounded(px(18.))
-                    .bg(rgba(0xffffff14))
-                    .child(
-                        row().gap(px(10.)).child(icon("tv", 24., ACCENT)).child(
-                            text(view.selected.clone().unwrap_or_default(), 16., WHITE)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .truncate(),
-                        ),
-                    )
-                    .child(text(view.status.clone(), 13., DIM)),
-            )
-            .child(pill("Detener", true).on_click(move |_, _, _| send(Request::Stop)));
-        return body;
-    }
-    if let Some(warning) = &view.warning {
-        body = body.child(text(warning.clone(), 13., 0xffcf97));
-    } else if !view.status.is_empty() {
-        body = body.child(text(view.status.clone(), 13., ACCENT));
-    }
-    if view.devices.is_empty() {
-        body = body.child(
-            col()
-                .h(px(190.))
-                .justify_center()
-                .items_center()
-                .gap(px(12.))
-                .child(icon("tv", 44., ACCENT))
-                .child(
-                    text(
-                        if view.scanning {
-                            "Buscando en la red local"
-                        } else {
-                            "Sin pantallas disponibles"
-                        },
-                        16.,
-                        WHITE,
-                    )
-                    .font_weight(FontWeight::SEMIBOLD),
-                )
-                .child(
-                    text(
-                        "Activa AirPlay en el televisor y conecta ambos equipos a la misma red.",
-                        13.,
-                        DIM,
-                    )
-                    .text_center()
-                    .px(px(14.)),
-                ),
-        );
-    } else {
-        let mut devices = col()
-            .rounded(px(18.))
-            .bg(rgba(0xffffff12))
-            .p(px(4.))
-            .gap(px(2.));
-        for (i, d) in view.devices.iter().enumerate() {
-            let selected = view.selected.as_ref() == Some(&d.name);
-            let name = d.name.clone();
-            let select = send.clone();
-            let caption = if d.restricted {
-                "Solo miembros de Casa"
-            } else if d.paired {
-                "Enlazada"
-            } else if d.pin {
-                "Código de enlace"
-            } else {
-                &d.model
-            };
-            devices = devices.child(
-                row()
-                    .id(("screen", i))
-                    .w_full()
-                    .gap(px(12.))
-                    .rounded(px(15.))
-                    .h(px(58.))
-                    .px(px(12.))
-                    .when(selected, |s| s.bg(rgba(0xb1f5d51c)))
-                    .when(d.restricted, |s| s.opacity(0.6))
-                    .when(!d.restricted, |s| {
-                        s.cursor_pointer()
-                            .hover(|s| s.bg(rgba(0xffffff1c)))
-                            .on_click(move |_, _, _| select(Request::Select(name.clone())))
-                    })
-                    .child(icon("tv", 24., if selected { ACCENT } else { WHITE }))
-                    .child(
-                        col()
-                            .min_w_0()
-                            .flex_1()
-                            .child(
-                                text(d.name.clone(), 15., WHITE)
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .truncate(),
-                            )
-                            .child(text(caption.to_owned(), 12., DIM).truncate()),
-                    )
-                    .when(selected, |s| s.child(icon("check", 19., ACCENT))),
-            );
-        }
-        body = body.child(devices);
-    }
-    if let Some(d) = view.selected()
-        && !d.restricted
-    {
-        for (label, mode) in [
-            ("Abrir archivo", Mode::File),
-            ("Abrir enlace", Mode::Url),
-            ("Duplicar pantalla", Mode::Mirror),
-        ] {
-            let send = send.clone();
-            body = body.child(
-                pill(label, mode == Mode::File).on_click(move |_, _, _| send(Request::Start(mode))),
-            );
-        }
-        body = body.child(
+    let mut tile = col()
+        .rounded(px(16.))
+        .gap(px(9.))
+        .px(px(13.))
+        .py(px(10.))
+        .w_full()
+        .flex_shrink_0()
+        .border_1()
+        .border_color(rgba(if open { 0xb1f5d563 } else { 0xffffff30 }))
+        .bg(if open {
+            glass(0xb1f5d52d, 0xb1f5d516)
+        } else {
+            glass(0xffffff21, 0xffffff0c)
+        })
+        .child(
             row()
                 .w_full()
-                .justify_center()
-                .h(px(28.))
-                .id("pair-screen")
-                .cursor_pointer()
+                .gap(px(10.))
+                .id(("display", i))
+                .when(!view.active && !d.restricted, |s| {
+                    s.cursor_pointer()
+                        .hover(|s| s.opacity(0.85))
+                        .on_click(move |_, _, _| send(Request::Select(id.clone())))
+                })
                 .child(
-                    text(
+                    row()
+                        .justify_center()
+                        .size(px(35.))
+                        .flex_shrink_0()
+                        .rounded(px(13.))
+                        .bg(rgba(0xffffff18))
+                        .child(icon("tv", 22., if open { ACCENT } else { WHITE })),
+                )
+                .child(
+                    col()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            text(d.name.clone(), 15., WHITE)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .truncate(),
+                        )
+                        .child(
+                            text(subtitle.to_owned(), 12., if playing { ACCENT } else { DIM })
+                                .truncate(),
+                        ),
+                )
+                .when(d.restricted, |s| s.child(icon("lock", 16., DIM)))
+                .when(d.needs_pairing() && !view.active, |s| {
+                    let pair = d.id.clone();
+                    s.child(
+                        row()
+                            .id(("pair", i))
+                            .rounded_full()
+                            .bg(rgba(0xb1f5d52d))
+                            .px(px(9.))
+                            .py(px(4.))
+                            .gap(px(4.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgba(0xb1f5d54a)))
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                send(Request::Start(pair.clone(), Mode::Pair))
+                            })
+                            .child(icon("lock", 12., ACCENT))
+                            .child(text("Enlazar", 12., ACCENT).font_weight(FontWeight::MEDIUM)),
+                    )
+                })
+                .when(!d.restricted && !view.active, |s| {
+                    s.child(icon(if open { "up" } else { "down" }, 15., DIM))
+                }),
+        );
+    if playing {
+        tile =
+            tile.child(pill("Detener vídeo", false).on_click(move |_, _, _| send(Request::Stop)));
+    } else if open {
+        let mut actions = row().gap(px(6.)).w_full();
+        for (mode, label, glyph) in [
+            (Mode::File, "Archivo", "file"),
+            (Mode::Url, "Enlace", "link"),
+            (Mode::Mirror, "Duplicar", "tv"),
+        ] {
+            if mode == Mode::Mirror && !d.mirror {
+                continue;
+            }
+            let key = d.id.clone();
+            actions = actions.child(
+                col()
+                    .id(("mode", mode as usize))
+                    .items_center()
+                    .gap(px(4.))
+                    .py(px(8.))
+                    .flex_1()
+                    .rounded(px(13.))
+                    .bg(rgba(0xffffff16))
+                    .hover(|s| s.bg(rgba(0xffffff30)))
+                    .cursor_pointer()
+                    .on_click(move |_, _, _| send(Request::Start(key.clone(), mode)))
+                    .child(icon(glyph, 18., WHITE))
+                    .child(text(label, 12., WHITE)),
+            );
+        }
+        tile = tile.child(actions);
+        if !d.needs_pairing() {
+            let pair = d.id.clone();
+            tile = tile.child(
+                row()
+                    .id("pair-screen")
+                    .justify_center()
+                    .cursor_pointer()
+                    .on_click(move |_, _, _| send(Request::Start(pair.clone(), Mode::Pair)))
+                    .child(text(
                         if d.paired {
                             "Volver a enlazar"
                         } else {
                             "Enlazar pantalla"
                         },
-                        13.,
+                        12.,
                         ACCENT,
-                    )
-                    .font_weight(FontWeight::MEDIUM),
-                )
-                .on_click(move |_, _, _| send(Request::Start(Mode::Pair))),
-        );
+                    )),
+            );
+        }
     }
-    body
+    tile
 }
-
 pub fn switch(label: &'static str, checked: bool) -> Stateful<Div> {
     row()
         .id(label)

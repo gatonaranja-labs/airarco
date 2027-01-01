@@ -11,7 +11,7 @@ trap 'rm -rf -- "$work"' EXIT
 dest="$work/AirArco"
 install -Dm755 "$binary" "$dest/bin/airarco"
 install -m755 install.sh "$dest/"
-install -m644 README.md CONTRIBUTING.md "$dest/"
+install -m644 LICENSE README.md CONTRIBUTING.md "$dest/"
 cp -R assets "$dest/"
 cargo metadata --locked --offline --format-version 1 --filter-platform x86_64-unknown-linux-gnu > "$work/metadata.json"
 python3 scripts/notices.py "$work/metadata.json" "$dest/THIRD-PARTY.txt"

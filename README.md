@@ -4,21 +4,56 @@
 
 # AirPlay for Linux and Windows
 
-Cast a video file, a direct media URL or a screen from your system tray. AirArco also sends desktop audio to one or more AirPlay speakers. The app uses Rust and GPUI. Its interface is in Spanish.
+Send desktop audio to speakers or cast a video to a display from one tray menu. AirArco is a free software project built with Rust and GPUI. The interface is in Spanish.
+
+[Install on Linux](#install) · [Get the Windows app](#windows-x86-64) · [Compatibility](#current-compatibility) · [Roadmap](#roadmap)
+
+**Development build.** This branch includes the new casting engine and unified controls. The public installer and download links fetch the [latest stable release](https://github.com/gatonaranja-labs/airarco/releases/latest). The Windows v0.3.0 package supports video only. Build this branch from source to try unreleased changes.
+
+## Features
+
+- **One device list.** Speakers, displays and local audio outputs have distinct icons. A receiver with audio and video can show both controls in one row. Right-click the tray icon for device shortcuts, grouping controls where available, and updates.
+- **Audio routing.** Adjust volume, mute individual outputs, select several speakers or use native grouping for compatible Sonos rooms.
+- **Casting.** Drop a video into the file prompt, browse for it, paste a direct media URL or share a screen with browser consent.
+- **Discovery and pairing.** AirArco browses AirPlay and RAOP using multicast DNS. An **Enlazar** badge identifies displays that need pairing. The PIN and password fields are masked by default.
+- **Desktop integration.** The popup closes on focus loss while the tray agent keeps playing. Translucent panels request compositor blur on compatible desktops. Updates always wait for confirmation before installation.
 
 ## Cast a video
 
-1. Connect the computer and receiver to the same network. Wake the TV and enable AirPlay.
-2. Click the AirArco tray icon. Click the display icon next to Settings. It discovers video receivers when opened and refreshes while visible.
-3. Select the display. Choose **Abrir archivo** for a local video, **Abrir enlace** for a direct HTTP or HTTPS media URL, or **Duplicar pantalla** for experimental screen sharing. For sharing, the browser opens a local page and asks you to choose a tab, window or screen. Available sound sources depend on the browser and OS.
-4. If prompted, enter the code shown on your TV in the local dialog. You can also use **Enlazar pantalla** to initiate pairing. The [tvpipe Rust library](https://docs.rs/tvpipe/0.4.1/tvpipe/) handles the protocol and saves pairings in its per-user AirArco configuration directory.
-5. Closing the popup keeps playback running. Reopen the video controls and click **Detener**, or choose **Detener vídeo** from the tray menu.
+1. Wake the display, enable AirPlay and connect both devices to a trusted private IPv4 network. Enable multicast DNS and allow AirArco on that network.
+2. Click the tray icon. Choose the row with a TV icon. If you see **Enlazar**, click it or choose a video action to start pairing automatically. Check the display name before entering the PIN or password in AirArco.
+3. Choose **Archivo** to drag or pick a file, **Enlace** to paste a direct HTTP or HTTPS URL, or **Duplicar** to select a tab, window or screen in your browser. Audio capture depends on the browser, OS and your consent.
+4. Close the popup without interrupting playback. Choose **Detener vídeo** in the panel or right-click menu to stop.
 
-Try an H.264 MP4 with AAC audio first. Direct video links must lead to playable media. Streaming-service pages, protected content and receivers that require FairPlay are unsupported. Audio-only speakers stay in the audio controls. A display advertising AirPlay may still reject a connection. If the display is asleep or unreachable, wake it, confirm both devices can communicate on the local network and refresh.
+Pairing credentials from earlier releases are not imported. Expect to pair once after upgrading. Verified identities are stored per user under `$XDG_CONFIG_HOME/airarco/pairings` (default `~/.config/airarco/pairings`) or `%LOCALAPPDATA%\AirArco\pairings`. Use **Volver a enlazar** if the display forgets the sender.
+
+For direct playback the receiver gets the media URL, including its query parameters. For a local file, AirArco opens a temporary HTTP endpoint restricted to the receiver IP and the selected file. It closes when playback ends. Only share links and files you trust the receiver to access.
+
+## Current compatibility
+
+| Area | Support in this branch | Limits |
+| --- | --- | --- |
+| Linux audio | PipeWire with PulseAudio compatibility or PulseAudio, RAOP, Sonos control | Requires the relevant discovery modules and network access |
+| Windows audio | WASAPI loopback, realtime AirPlay 2 ALAC, unencrypted legacy RAOP, Sonos control | Local playback continues. Protected or exclusive audio may be unavailable |
+| Linux desktop | X11 and Wayland, StatusNotifierItem, standalone launcher | Position and blur depend on the compositor. A tray extension may be needed on GNOME |
+| Windows desktop | x86-64, native tray menu, per-user installation and updates | Native Windows builds run in CI. Physical audio output requires device testing |
+| Direct video | Compatible AirPlay URL receivers, local files with HTTP seeking | The receiver must support the format. Subscription pages and protected streams are unsupported |
+| Mirrored media | Experimental H.264 passthrough with stereo audio, checked against a software receiver and a Roku TV | Try MP4 with AAC first. No HEVC conversion or FairPlay sender support |
+| Roku | Linux discovery, PIN pairing, saved pairing and a five-second H.264 color-bar clip verified on one TV | Silent test only. Audio, long sessions and other Roku models still need validation |
+| Screen sharing | Browser capture with WebCodecs H.264 over a temporary loopback page | Requires a compatible browser and display. Keep the tab open |
+
+The sender uses [cidermill-airplay](https://crates.io/crates/cidermill-airplay/0.12.0) for protocol operations and [Symphonia](https://crates.io/crates/symphonia) for media parsing and soundtrack decoding. Normal playback needs no FFmpeg installation. The browser handles screen selection and encoding. A display appearing in discovery does not guarantee that it accepts this sender.
+
+## Roadmap
+
+- Validate stream setup, audio timing and disconnect recovery across physical Roku and other AirPlay displays.
+- Test Windows audio routing, live Sonos groups and updates on more hardware.
+- Improve format diagnostics, seeking and playback controls for compatible receivers.
+- Expand accessibility and localization in the shared tray interface.
 
 ## Windows x86-64
 
-Download [airarco-windows-x86_64.zip](https://github.com/gatonaranja-labs/airarco/releases/latest/download/airarco-windows-x86_64.zip), extract the folder and open `airarco.exe`. The published v0.3.0 binary supports video only. The Windows audio and update controls described below are in the next feature release. They require that build once.
+Download [airarco-windows-x86_64.zip](https://github.com/gatonaranja-labs/airarco/releases/latest/download/airarco-windows-x86_64.zip), extract the folder and open `airarco.exe`. Use the source build below for the unified controls until the next release.
 
 1. Click the tray icon to discover nearby speakers. For system audio, leave **Ajustes → Fuente de audio** on **Salida predeterminada**. To isolate an application, choose an existing virtual playback device and direct that application to the same device in Windows Volume Mixer. Source selection lasts for the tray session.
 2. Click a speaker or use **Varias salidas**, select speakers, then choose **Reproducir en…**. Drag the level or click the speaker symbol to mute. Closing the popup keeps audio playing. Click **Este equipo** or use **Detener audio** in the tray menu to stop capture.
@@ -29,7 +64,7 @@ Download [airarco-windows-x86_64.zip](https://github.com/gatonaranja-labs/airarc
 
 **Receivers.** Use a trusted private IPv4 network with multicast DNS and allow AirArco on the private network if Windows asks. The sender uses [cidermill-airplay 0.12.0](https://crates.io/crates/cidermill-airplay/0.12.0) (GPL-3.0-or-later) for realtime stereo ALAC. It supports AirPlay 2 receivers accepting transient sessions and legacy RAOP receivers accepting unencrypted audio. Speaker PIN, password and Home-only restrictions can prevent playback. Video pairing is separate. Independent destinations share a timeline, but latency and synchronization depend on the receiver. Sonos hardware controls use local network access on TCP 1400.
 
-For video use Direct3D, Windows PowerShell and a modern browser. For URLs and format conversion, [install FFmpeg](https://ffmpeg.org/download.html) 6 or later with FFprobe on PATH and restart AirArco. For a source build use stable Rust 1.100 or newer, x64 MSVC, Visual Studio C++ Build Tools and a Windows SDK containing `fxc.exe`. Run `cargo build --release --locked`.
+For video use Direct3D and a browser with WebCodecs for screen sharing. For a source build use stable Rust 1.100 or newer, x64 MSVC, Visual Studio C++ Build Tools and a Windows SDK containing `fxc.exe`. Run `cargo build --release --locked`.
 
 To remove AirArco, stop playback, disable **Iniciar con Windows**, quit the tray agent and remove its application folder. Preferences and managed group state are in `%LOCALAPPDATA%\AirArco`.
 
@@ -72,7 +107,7 @@ The archive targets x86-64 Linux with glibc. For other architectures, try a sour
 
 On other distributions or immutable desktops, install the runtime and audio requirements using native system tools, then use `./install.sh --no-deps`. You need Bash, coreutils, a recent `pactl` with JSON support, Avahi, and an audio server with RAOP modules. The desktop UI uses Vulkan, Fontconfig, FreeType, XCB, xkbcommon, xkbcommon-x11 and your display server's client libraries. GLib's gdbus and libnotify provide optional desktop integration.
 
-For video, keep KDialog or Zenity, xdg-utils, avahi-browse, and FFmpeg with FFprobe available. FFmpeg 6 or newer with H.264 encoding is recommended for URLs and conversion. Upgrading an existing installation from the tray leaves system packages untouched, so add missing video tools with your package manager. The installer includes these dependencies for new Linux installations.
+For video, use xdg-utils to open the browser and a desktop portal for the file picker. You can also drag a file into the prompt. Avahi provides an additional discovery path on Linux.
 
 ## Linux updates
 
@@ -135,7 +170,7 @@ AIRARCO_SERVER=pulse ./tests/virtual.sh
 ./tests/video.sh
 ```
 
-The video tests use a generated silent clip, a loopback HTTP server and a local capture consent page. They require FFmpeg with libx264, Python 3 and Cargo. The audio tests use private audio servers, a silent stream and simulated speakers. They need jq, D-Bus, pactl, pacat and either PipeWire with WirePlumber or PulseAudio. The desktop tests use Xvfb, Openbox, xprop, xmessage, a recent Weston with headless fake seat support, weston-simple-shm, procps and software Vulkan (Mesa Lavapipe). Set `AIRARCO_BIN` to an absolute executable path to test a packaged build.
+The video tests use a generated silent clip, a local HTTP server, a software AirPlay receiver and a local capture consent page. They require FFmpeg with libx264, Python 3 and Cargo. They verify PIN pairing, reconnection, direct playback, stop, all 48 H.264 frames and stereo ALAC reception. The audio tests use private audio servers, a silent stream and simulated speakers. They need jq, D-Bus, pactl, pacat and either PipeWire with WirePlumber or PulseAudio. The desktop tests use Xvfb, Openbox, xprop, xmessage, a recent Weston with headless fake seat support, weston-simple-shm, procps and software Vulkan (Mesa Lavapipe). Set `AIRARCO_BIN` to an absolute executable path to test a packaged build.
 
 The `compat/xattr` adapter lets GPUI's archive dependency call xattr 1.x on Linux.
 
@@ -143,4 +178,15 @@ See [Git Flow and releases](CONTRIBUTING.md) for branch conventions, packaging a
 
 ## Remove on Linux
 
-Separate managed groups, select a local output, disable **Abrir al iniciar sesión** and quit. Remove `~/.local/bin/airarco` and, if present, `~/.local/bin/.airarco-previous`. Under your XDG data directory (usually `~/.local/share`), remove `applications/airarco.desktop` and the AirArco launcher and tray icons under `icons/hicolor/`. Preferences and group state live under the XDG config and state directories in `airarco/`. Remove the PipeWire drop-in only if AirArco created it and you want to stop discovery next session.
+Separate managed groups, select a local output, disable **Abrir al iniciar sesión** and quit. Remove `~/.local/bin/airarco` and, if present, `~/.local/bin/.airarco-previous`. Under your XDG data directory (usually `~/.local/share`), remove `applications/airarco.desktop` and the AirArco launcher and tray icons under `icons/hicolor/`. Remove `doc/airarco/` from the same data directory if installed. Preferences and group state live under the XDG config and state directories in `airarco/`. Remove the PipeWire drop-in only if AirArco created it and you want to stop discovery next session.
+
+## License
+
+AirArco is free software. You can redistribute it and modify it under the [GNU General Public License](LICENSE) as published by the Free Software Foundation, either version 3 of the License or, at your option, any later version (SPDX `GPL-3.0-or-later`). AirArco comes without any warranty, including the implied warranties of merchantability and fitness for a particular purpose.
+
+The [source repository](https://github.com/gatonaranja-labs/airarco) includes build scripts and the locked dependency versions. Get the corresponding source for a published binary from the matching tag on [Releases](https://github.com/gatonaranja-labs/airarco/releases). Release archives include the license and third-party notices. Third-party components retain their own licenses.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/gato-naranja/sello-proyecto-es-oscuro.svg">
+  <img src="./assets/gato-naranja/sello-proyecto-es-claro.svg" width="250" alt="Un proyecto de Gato Naranja">
+</picture>

@@ -9,12 +9,14 @@ mod brand;
 #[cfg(target_os = "linux")]
 mod config;
 mod device;
+mod discovery;
 #[cfg(target_os = "linux")]
 mod panel;
 #[cfg(target_os = "linux")]
 mod platform;
 #[cfg(target_os = "linux")]
 mod popup;
+mod realtime;
 #[cfg(any(windows, test))]
 mod sender;
 mod sonos;
@@ -35,6 +37,7 @@ use audio::Action;
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
+        Some("--prompt") => return video::prompt::run(),
         Some("video-list" | "cast" | "pair" | "mirror") => return video::command(&args),
         #[cfg(windows)]
         Some("--apply-update") => return update::apply_update(),
