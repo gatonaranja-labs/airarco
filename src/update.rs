@@ -2,8 +2,11 @@
 //! can request an action for the exact version that the user saw.
 mod package;
 
+#[cfg(target_os = "linux")]
 use crate::config;
 use anyhow::Result;
+#[cfg(windows)]
+pub(crate) use package::windows::{apply_update, install_user, installed_path};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -69,12 +72,24 @@ impl View {
     }
 }
 
-fn disabled_file() -> PathBuf {
-    config::xdg("XDG_CONFIG_HOME", ".config").join("airarco/updates-disabled")
+#[cfg(windows)]
+fn local_app_data() -> Result<PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .ok_or_else(|| anyhow::anyhow!("LOCALAPPDATA no está disponible."))
+}
+
+fn disabled_file() -> Result<PathBuf> {
+    #[cfg(target_os = "linux")]
+    let base = config::xdg("XDG_CONFIG_HOME", ".config").join("airarco");
+    #[cfg(windows)]
+    let base = local_app_data()?.join("AirArco");
+    Ok(base.join("updates-disabled"))
 }
 
 fn set_automatic(enabled: bool) -> Result<()> {
-    let file = disabled_file();
+    let file = disabled_file()?;
     if enabled {
         if file.exists() {
             fs::remove_file(file)?;
@@ -87,7 +102,12 @@ fn set_automatic(enabled: bool) -> Result<()> {
 }
 
 fn first_notice(version: &str) -> bool {
+    #[cfg(target_os = "linux")]
     let dir = config::xdg("XDG_STATE_HOME", ".local/state").join("airarco");
+    #[cfg(windows)]
+    let Ok(dir) = local_app_data().map(|path| path.join("AirArco")) else {
+        return true;
+    };
     let file = dir.join("update-notified");
     if fs::read_to_string(&file).is_ok_and(|s| s == version) {
         return false;
@@ -109,7 +129,7 @@ pub fn start(send: impl Fn(Report) + Send + 'static) -> Sender<Request> {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         let mut view = View {
-            automatic: !disabled_file().exists(),
+            automatic: disabled_file().is_ok_and(|path| !path.exists()),
             ..View::default()
         };
         let mut pending: Option<package::Release> = None;
@@ -171,7 +191,14 @@ pub fn start(send: impl Fn(Report) + Send + 'static) -> Sender<Request> {
                         let detail = if eligible {
                             "Actualiza desde la bandeja o Ajustes."
                         } else {
-                            "Actualiza con tu gestor de paquetes."
+                            #[cfg(target_os = "linux")]
+                            {
+                                "Actualiza con tu gestor de paquetes."
+                            }
+                            #[cfg(windows)]
+                            {
+                                "Actualiza desde la página de versiones de AirArco."
+                            }
                         };
                         send(Report::Notify(format!(
                             "AirArco v{version} disponible. {detail}"

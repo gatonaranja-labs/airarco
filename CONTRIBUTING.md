@@ -1,21 +1,31 @@
-# Git Flow and releases
+# Contributing to AirArco
 
-Use `develop` for integration. Create `feature/<name>` branches from `develop`, `release/<version>` for stabilization and `hotfix/<version>` from `main` for emergency changes. Preserve Conventional Commits when merging to `main`. Use `fix:` for a patch and `feat:` for the next minor release. While AirArco is below 1.0, breaking changes also advance the minor version.
+Use pull requests for both protected branches. A maintainer reviews the results and **manually merges** each PR. Choose a merge commit with the PR title as its subject so promotions and version syncs keep the same ancestry.
 
-## Normal release
+## Feature and fix branches
 
-1. Submit changes to `develop` for review. Run the checks in README.md and merge the stabilized changes to `main`. The pull request workflows build both platforms. Pushes to stabilization branches also run Linux CI.
-2. [Release Please](https://github.com/googleapis/release-please-action) opens or updates a release pull request on `main`. Review the proposed version in Cargo.toml, Cargo.lock and `.release-please-manifest.json` together with CHANGELOG.md. The release pull request stays open until a human merges it.
-3. After that merge, release-please creates a draft and passes its tag and exact commit to the reusable build workflow. It validates the manifest version and ancestry on `main`. Linux builds on Ubuntu 22.04 and runs package, video, PipeWire and PulseAudio tests. Windows builds and tests on Windows Server 2025. Both packages must succeed before the publisher uploads checksums, the installer and both archives, and makes the draft public.
-4. Merge `main` back into `develop` to carry the version and changelog forward.
+1. Start from an updated `develop` checkout. Use a lowercase branch such as `feature/airplay-video`, `fix/pairing`, `hotfix/timeout`, `docs/getting-started`, `refactor/tray` or `ci/windows`.
+2. Give every commit and the PR title a [Conventional Commit](https://www.conventionalcommits.org/) subject. Examples include `feat(video): play an HTTP stream`, `fix: cancel the pairing dialog` and `chore(release): sync main into develop`. Accepted types are `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore` and `revert`. A scope is optional. Add `!` before the colon to declare a breaking change.
+3. Open the PR against `develop`, including for hotfixes. The checks inspect the entire proposed commit range. If you merge another branch locally, choose a conventional subject for that merge as well.
+4. Run the Linux checks in README.md and `python3 tests/flow.py` with Python 3.11 or newer. The PR workflow checks the merge result on Linux and Windows. Review and merge after both required checks pass.
 
-GitHub's default workflow token can stay read-only. The release preparation job requests write access to contents, issues and pull requests. Organization and repository settings must allow Actions to create pull requests. The workflow never approves or merges them. A maintainer may need to approve CI on a bot-created PR. An optional repository secret named `RELEASE_PLEASE_TOKEN` can supply an authorized token instead. Keep credentials out of the repository.
+## Promotion and release
 
-If a build fails, rerun failed jobs on the same run. For an existing unpublished draft, dispatch **Release Please** on `main` with its tag in `resume_tag`. This rebuilds the draft's commit and refuses an unrelated or already published release. A manual dispatch of **AirArco CI and release** only tests the current ref.
+1. When `develop` is ready, run **Promote or sync branches** from `main` with **promote**. It opens or reuses a PR from this repository's `develop` to `main`. A maintainer can also open this PR directly. Review and merge it manually.
+2. A push to `main` runs [Release Please](https://github.com/googleapis/release-please-action). Releasable commits open or refresh the version PR. A fix increments the patch version. Features and breaking changes increment the minor version while AirArco is below 1.0. Leave Cargo.toml, Cargo.lock and `.release-please-manifest.json` at the current release version until this PR.
+3. Review the bot's changelog, package and lockfile versions, and release manifest. Its PR must pass the same policy and platform checks. **Merge the release PR manually** to authorize publication. The bot is the only exception to the `develop` source requirement for `main`.
+4. Release Please creates a draft. CI verifies the merged release PR, human merger, SHA, version and ancestry. Linux builds on Ubuntu 22.04 and tests the package, video, PipeWire and PulseAudio. Windows builds and tests on Windows Server 2025. The publisher verifies checksums and the draft target before uploading both packages, the installer and checksums. It then makes the draft public. Tag pushes cannot publish a release.
+5. Review and manually merge the version sync PR from `main` into `develop` before promoting again. To open it again, run **Promote or sync branches** on `main` with **sync**.
 
-## Manual tags
+## Checks and recovery
 
-The v0.3.0 migration uses a manually prepared draft for the tested commit and the Release Please resume workflow. Exceptional manual releases can use an annotated stable tag matching the package version. Update the release manifest and lockfile, include `[skip release-please]` in the merge commit on `main` and push the tag with the tested commit. The tag workflow publishes only after the same package checks. Do not manually tag a release already managed by a release PR.
+Both branches require **Git Flow and Conventional Commits** and **Linux and Windows**. The second check requires the Linux build, both audio suites and the Windows build to succeed. PR edits and new commits trigger checks. The workflows never approve or merge PRs.
+
+Keep the default repository workflow token read-only. The preparation and promotion jobs request scoped write access. Organization and repository settings must permit PR creation by Actions. An authorized repository secret named `RELEASE_PLEASE_TOKEN` can supply a token with contents, issues and pull request write access. If that token belongs to another account, configure the `RELEASE_PLEASE_ACTOR` repository variable with its exact login. The default release actor is `github-actions[bot]`.
+
+With the built-in token, automation dispatches **Validate a bot PR** from trusted `main`. It runs both platforms even if GitHub holds the PR event for approval. [GitHub excludes dispatched workflow checks from ruleset evaluation](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks), so an isolated job posts the aggregate result to both required commit status contexts on the exact merge commit. If GitHub also requests approval on a pending PR workflow, select **Approve workflows to run** after reviewing the changes. This authorizes CI only. To repeat a bot check, dispatch **Validate a bot PR** from `main` with the PR number opened by `github-actions[bot]`. A PR build has no publication job.
+
+After a failed publication, rerun the failed jobs on the same run. For an existing unpublished release draft, dispatch **Release Please** from `main` with its tag in `resume_tag`. The same merged-PR verification and platform tests apply. An arbitrary draft or an existing public release cannot be published this way.
 
 ## Package contract
 

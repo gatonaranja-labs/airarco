@@ -1,10 +1,14 @@
 //! GitHub is the only update source. Never run a downloaded installer or
 //! unpack arbitrary paths from the archive into the user's home directory.
-use anyhow::{Context, Result, bail, ensure};
+#[cfg(target_os = "linux")]
+use anyhow::bail;
+use anyhow::{Context, Result, ensure};
+#[cfg(target_os = "linux")]
 use flate2::read::GzDecoder;
 use semver::Version;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+#[cfg(target_os = "linux")]
 use std::{
     env, fs,
     io::{self, Read},
@@ -12,15 +16,26 @@ use std::{
         fs::{MetadataExt, PermissionsExt},
         process::CommandExt,
     },
-    path::{Path, PathBuf},
     process::Command,
+};
+use std::{
+    path::{Path, PathBuf},
     time::Duration,
 };
 use tempfile::TempDir;
 
+#[cfg(windows)]
+#[path = "windows.rs"]
+pub(super) mod windows;
+#[cfg(windows)]
+pub(super) use windows::target;
+
 const API: &str = "https://api.github.com/repos/gatonaranja-labs/airarco/releases/latest";
 const DOWNLOAD: &str = "https://github.com/gatonaranja-labs/airarco/releases/download";
+#[cfg(target_os = "linux")]
 const ARCHIVE: &str = "airarco-linux-x86_64.tar.gz";
+#[cfg(windows)]
+const ARCHIVE: &str = "airarco-windows-x86_64.zip";
 const MAX_ARCHIVE: u64 = 64 * 1024 * 1024;
 const MAX_UNPACKED: u64 = 192 * 1024 * 1024;
 
@@ -75,7 +90,7 @@ fn select(data: &[u8], installed: &Version) -> Result<Option<Release>> {
         return Ok(None);
     }
     let mut matches = info.assets.into_iter().filter(|a| a.name == ARCHIVE);
-    let asset = matches.next().context("missing Linux package")?;
+    let asset = matches.next().context("missing platform package")?;
     ensure!(
         matches.next().is_none() && (1..=MAX_ARCHIVE).contains(&asset.size),
         "invalid release asset"
@@ -95,6 +110,7 @@ fn select(data: &[u8], installed: &Version) -> Result<Option<Release>> {
 
 // Only update the user-owned binary installed by AirArco on supported Linux.
 // Re-check the inode at commit time in case another process updated it first.
+#[cfg(target_os = "linux")]
 pub(super) fn target() -> Result<PathBuf> {
     ensure!(
         cfg!(all(
@@ -124,6 +140,8 @@ pub struct Staged {
     target: PathBuf,
     candidate: PathBuf,
     version: String,
+    #[cfg(windows)]
+    digest: String,
 }
 
 pub(super) fn prepare(release: &Release) -> Result<Staged> {
@@ -144,6 +162,28 @@ fn stage(release: &Release, bytes: &[u8], target: &Path) -> Result<Staged> {
     let dir = tempfile::Builder::new()
         .prefix(".airarco-update-")
         .tempdir_in(target.parent().context("missing parent")?)?;
+    #[cfg(target_os = "linux")]
+    let (candidate, output) = unpack_linux(bytes, &dir)?;
+    #[cfg(windows)]
+    let (candidate, digest, output) = windows::unpack(bytes, &dir)?;
+    ensure!(
+        output.status.success()
+            && String::from_utf8_lossy(&output.stdout).trim()
+                == format!("AirArco {}", release.version),
+        "incompatible executable or unexpected version"
+    );
+    Ok(Staged {
+        dir,
+        target: target.to_path_buf(),
+        candidate,
+        version: release.version.to_string(),
+        #[cfg(windows)]
+        digest,
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn unpack_linux(bytes: &[u8], dir: &TempDir) -> Result<(PathBuf, std::process::Output)> {
     let candidate = dir.path().join("airarco");
     let mut archive = tar::Archive::new(GzDecoder::new(bytes).take(MAX_UNPACKED));
     let mut found = false;
@@ -173,20 +213,10 @@ fn stage(release: &Release, bytes: &[u8], target: &Path) -> Result<Staged> {
         .arg(&candidate)
         .arg("--version")
         .output()?;
-    ensure!(
-        output.status.success()
-            && String::from_utf8_lossy(&output.stdout).trim()
-                == format!("AirArco {}", release.version),
-        "incompatible executable or unexpected version"
-    );
-    Ok(Staged {
-        dir,
-        target: target.to_path_buf(),
-        candidate,
-        version: release.version.to_string(),
-    })
+    Ok((candidate, output))
 }
 
+#[cfg(target_os = "linux")]
 impl Staged {
     pub fn restart(self) -> Result<()> {
         ensure!(target()? == self.target, "installation changed");
@@ -216,6 +246,7 @@ impl Staged {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
     use flate2::{Compression, write::GzEncoder};
     use serde_json::{Value, json};
 
@@ -261,6 +292,7 @@ mod tests {
         assert!(parse(&data).is_err());
     }
 
+    #[cfg(target_os = "linux")]
     fn fixture(version: &str, copies: usize) -> (Release, Vec<u8>) {
         let mut tar = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
         let script =
@@ -283,6 +315,7 @@ mod tests {
         )
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn bad_download_or_wrong_version_keeps_the_original_intact() {
         let dir = tempfile::tempdir().unwrap();
@@ -299,6 +332,7 @@ mod tests {
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn restart_failure_rolls_back_an_atomic_replacement() {
         let dir = tempfile::tempdir().unwrap();
