@@ -71,7 +71,7 @@ jobs:
         run: |
           cargo build --locked --release
           cargo test --locked --release
-          cargo test --locked --release --no-run --message-format=json | jq -er 'select(.target.name == "airarco" and .executable != null and .profile.test) | .executable' >target/test-path
+          cargo test --locked --release --no-run --message-format=json | jq -ser '[.[] | select(.target.name == "airarco" and .executable != null and .profile.test) | .executable] | unique | select(length == 1) | first' >target/test-path
           cp "$(cat target/test-path)" target/video-tests
           ./scripts/package.sh
           ./tests/install.sh
