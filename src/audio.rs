@@ -276,17 +276,27 @@ impl CastRoute {
             "Ya se está enviando audio a otra pantalla."
         );
         let sink = format!("{CAST_PREFIX}{}", uuid::Uuid::new_v4().simple());
-        let module = run(
-            "pactl",
-            &[
-                "load-module",
-                "module-null-sink",
-                &format!("sink_name={sink}"),
-                "rate=44100",
-                "channels=2",
-                "sink_properties=device.description=AirArco_TV",
-            ],
-        )
+        let name = format!("sink_name={sink}");
+        let mut args = vec![
+            "load-module",
+            "module-null-sink",
+            &name,
+            "rate=44100",
+            "channels=2",
+            "sink_properties=device.description=AirArco_TV",
+        ];
+        // Native PulseAudio may buffer up to two seconds for rewinds. The
+        // monitor feeds a live stream, so request low latency when available.
+        let module = if matches!(AudioServer::detect(), AudioServer::PulseAudio) {
+            args.push("norewinds=true");
+            run("pactl", &args).or_else(|_| {
+                // Older modules reject the extra option.
+                args.pop();
+                run("pactl", &args)
+            })
+        } else {
+            run("pactl", &args)
+        }
         .context("El servidor de audio no permite crear una salida exclusiva para la TV.")?;
         let route = Self {
             previous,
