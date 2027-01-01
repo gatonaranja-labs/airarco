@@ -28,7 +28,7 @@ use wayland_protocols_plasma::plasma_shell::client::{
 
 pub const WIDTH: i32 = 352;
 pub const HEIGHT: i32 = 460;
-pub const RADIUS: i32 = 22;
+pub const RADIUS: i32 = 32;
 const GAP: i32 = 8;
 
 #[derive(Default, Debug, Clone, Copy)]

@@ -23,6 +23,7 @@ struct Panel {
     tx: mpsc::Sender<(Action, bool)>,
     busy: bool,
     notice: Option<String>,
+    controls: Option<String>,
     drag: Option<(String, Bounds<Pixels>, u8)>,
     focus: FocusHandle,
 }
@@ -162,6 +163,7 @@ impl Panel {
             tx,
             busy: true,
             notice: None,
+            controls: None,
             drag: None,
             focus,
         }
@@ -596,7 +598,7 @@ impl Render for Panel {
                         .rounded(px(popup::RADIUS as f32))
                         .bg(frost())
                         .border_1()
-                        .border_color(rgba(0xffffff38))
+                        .border_color(rgba(0xffffff40))
                         .child(head)
                         .child(
                             col()

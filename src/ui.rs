@@ -1,7 +1,8 @@
 use gpui::{prelude::*, *};
 use std::borrow::Cow;
 pub const WHITE: u32 = 0xfaf9f4;
-pub const DIM: u32 = 0xc9cdd2;
+pub const DIM: u32 = 0xe5e3e6;
+pub const INK: u32 = 0x211b23;
 pub const ACCENT: u32 = 0xb1f5d5;
 
 pub struct Assets;
@@ -115,9 +116,9 @@ pub fn pill(title: &str, primary: bool) -> Stateful<Div> {
         .border_1()
         .border_color(rgba(0xffffff35))
         .bg(if primary {
-            glass(0xe1e9ebf5, 0xc9d7dcf5)
+            glass(0xfff8f6de, 0xfff9face)
         } else {
-            glass(0xffffff24, 0xffffff14)
+            glass(0xffffff26, 0xffffff18)
         })
         .hover(move |s| {
             s.bg(if primary {
@@ -128,7 +129,7 @@ pub fn pill(title: &str, primary: bool) -> Stateful<Div> {
         })
         .cursor_pointer()
         .when(
-            title.contains("Reproducir") || title.contains("Agrupar"),
+            primary && (title.contains("Reproducir") || title.contains("Agrupar")),
             |e| e.child(icon("group", 20., 0x071d38)),
         )
         .child(
@@ -144,7 +145,17 @@ pub fn pill(title: &str, primary: bool) -> Stateful<Div> {
 /// A single translucent surface. Compositors that support blur supply the
 /// background texture. Keep enough tint for contrast over light desktops.
 pub fn frost() -> Background {
-    glass(0x20354b9e, 0x081729bb)
+    // A neutral tint lets the wallpaper supply the colour of the glass.
+    glass(0x39303888, 0x18141e9e)
+}
+
+pub fn selected_glass(level: u8) -> Background {
+    let edge = f32::from(level.min(100)) / 100.;
+    linear_gradient(
+        90.,
+        linear_color_stop(rgba(0xfff8f7ed), edge.min(0.998)),
+        linear_color_stop(rgba(0xfff3f2ac), (edge + 0.002).min(1.)),
+    )
 }
 
 use crate::video::{Display, Mode, Request, View};
@@ -172,18 +183,16 @@ pub fn screen_row(
         "Vídeo"
     };
     let mut tile = col()
-        .rounded(px(16.))
+        .rounded(px(25.))
         .gap(px(9.))
-        .px(px(13.))
-        .py(px(10.))
+        .px(px(15.))
+        .py(px(9.))
         .w_full()
         .flex_shrink_0()
-        .border_1()
-        .border_color(rgba(if open { 0xb1f5d563 } else { 0xffffff30 }))
         .bg(if open {
-            glass(0xb1f5d52d, 0xb1f5d516)
+            glass(0xffffff34, 0xffffff1a)
         } else {
-            glass(0xffffff21, 0xffffff0c)
+            glass(0xffffff23, 0xffffff18)
         })
         .child(
             row()
@@ -195,31 +204,36 @@ pub fn screen_row(
                         .hover(|s| s.opacity(0.85))
                         .on_click(move |_, _, _| send(Request::Select(id.clone())))
                 })
-                .child(
-                    row()
-                        .justify_center()
-                        .size(px(35.))
-                        .flex_shrink_0()
-                        .rounded(px(13.))
-                        .bg(rgba(0xffffff18))
-                        .child(icon("tv", 22., if open { ACCENT } else { WHITE })),
-                )
+                .min_h(px(31.))
+                .child(icon("tv", 22., WHITE))
                 .child(
                     col()
                         .flex_1()
                         .min_w_0()
                         .child(
-                            text(d.name.clone(), 15., WHITE)
-                                .font_weight(FontWeight::SEMIBOLD)
+                            text(d.name.clone(), 16., WHITE)
+                                .font_weight(FontWeight::MEDIUM)
                                 .truncate(),
                         )
-                        .child(
-                            text(subtitle.to_owned(), 12., if playing { ACCENT } else { DIM })
-                                .truncate(),
-                        ),
+                        .when(open || d.restricted, |s| {
+                            s.child(
+                                text(subtitle.to_owned(), 12., if playing { ACCENT } else { DIM })
+                                    .truncate(),
+                            )
+                        }),
                 )
+                .when(
+                    !open
+                        && !d.needs_pairing()
+                        && !d.restricted
+                        && (dual || d.standalone_audio(dual)),
+                    |s| s.child(icon("volume", 16., WHITE)),
+                )
+                .when(playing && view.audio_only, |s| {
+                    s.child(icon("check", 18., ACCENT))
+                })
                 .when(d.restricted, |s| s.child(icon("lock", 16., DIM)))
-                .when(d.needs_pairing() && !view.active, |s| {
+                .when((open || d.needs_pairing()) && !view.active, |s| {
                     let pair = d.id.clone();
                     s.child(
                         row()
@@ -236,7 +250,18 @@ pub fn screen_row(
                                 send(Request::Start(pair.clone(), Mode::Pair))
                             })
                             .child(icon("lock", 12., ACCENT))
-                            .child(text("Enlazar", 12., ACCENT).font_weight(FontWeight::MEDIUM)),
+                            .child(
+                                text(
+                                    if d.paired {
+                                        "Volver a enlazar"
+                                    } else {
+                                        "Enlazar"
+                                    },
+                                    12.,
+                                    ACCENT,
+                                )
+                                .font_weight(FontWeight::MEDIUM),
+                            ),
                     )
                 })
                 .when(!d.restricted && !view.active, |s| {
@@ -267,35 +292,16 @@ pub fn screen_row(
                     .gap(px(4.))
                     .py(px(8.))
                     .flex_1()
-                    .rounded(px(13.))
+                    .rounded(px(16.))
                     .bg(rgba(0xffffff16))
                     .hover(|s| s.bg(rgba(0xffffff30)))
                     .cursor_pointer()
                     .on_click(move |_, _, _| send(Request::Start(key.clone(), mode)))
                     .child(icon(glyph, 18., WHITE))
-                    .child(text(label, 12., WHITE)),
+                    .child(text(label, 11.5, WHITE).font_weight(FontWeight::MEDIUM)),
             );
         }
         tile = tile.child(actions);
-        if !d.needs_pairing() {
-            let pair = d.id.clone();
-            tile = tile.child(
-                row()
-                    .id("pair-screen")
-                    .justify_center()
-                    .cursor_pointer()
-                    .on_click(move |_, _, _| send(Request::Start(pair.clone(), Mode::Pair)))
-                    .child(text(
-                        if d.paired {
-                            "Volver a enlazar"
-                        } else {
-                            "Enlazar pantalla"
-                        },
-                        12.,
-                        ACCENT,
-                    )),
-            );
-        }
     }
     tile
 }

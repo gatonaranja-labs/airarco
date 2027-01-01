@@ -72,7 +72,10 @@ impl Panel {
                 && let Some(display) = row.display
             {
                 let mut tile = screen_row(display, i, video, row.speaker.is_some(), send);
-                if let Some((index, speaker)) = row.speaker {
+                if let Some((index, speaker)) = row.speaker
+                    && (speaker.active || video.selected.as_ref() == Some(&display.id))
+                    && !(video.active && video.selected.as_ref() == Some(&display.id))
+                {
                     let id = speaker.id.clone();
                     tile = tile
                         .child(
@@ -89,7 +92,7 @@ impl Panel {
                                     if speaker.active {
                                         "Audio activo"
                                     } else {
-                                        "Reproducir audio aquí"
+                                        "Solo audio"
                                     },
                                     13.,
                                     if speaker.active { ACCENT } else { WHITE },
@@ -225,88 +228,93 @@ impl Panel {
         } else {
             d.title.clone()
         };
-        let sub = if !d.air {
-            "Audio local"
-        } else if d.model.is_empty() {
-            "AirPlay"
-        } else {
-            &d.model
-        };
-        let c = if selected { ACCENT } else { WHITE };
-        col()
-            .rounded(px(16.))
-            .gap(px(6.))
-            .px(px(13.))
-            .py(px(9.))
-            .w_full()
-            .flex_shrink_0()
-            .border_1()
-            .border_color(if selected {
-                rgba(0xb1f5d550)
-            } else {
-                rgba(0xffffff1c)
-            })
-            .bg(if selected {
-                glass(0xb1f5d52d, 0xb1f5d51a)
-            } else {
-                glass(0xffffff14, 0xffffff0b)
-            })
-            .child(
-                row()
-                    .id(("device", i))
-                    .gap(px(12.))
-                    .w_full()
-                    .cursor_pointer()
-                    .hover(|s| s.opacity(0.84))
-                    .on_click(cx.listener(move |this, _, _, cx| this.choose(id.clone(), cx)))
-                    .child(
+        let title_color = if selected { INK } else { WHITE };
+        let expanded = !self.selecting && self.controls.as_ref() == Some(&d.id);
+        let level = self
+            .drag
+            .as_ref()
+            .filter(|(id, _, _)| id == &d.id)
+            .map_or(d.volume, |(_, _, v)| *v);
+        let control = d.id.clone();
+        // The percentage opens the full slider without changing the route.
+        // The background reflects the current level even while dragging.
+        let mut tile = col().w_full().flex_shrink_0().gap(px(7.)).child(
+            row()
+                .w_full()
+                .h(px(49.))
+                .rounded_full()
+                .px(px(15.))
+                .gap(px(8.))
+                .bg(if selected {
+                    selected_glass(if self.selecting {
+                        100
+                    } else if d.muted {
+                        0
+                    } else {
+                        level
+                    })
+                } else {
+                    glass(0xffffff23, 0xffffff18)
+                })
+                .child(
+                    row()
+                        .id(("device", i))
+                        .h_full()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(11.))
+                        .cursor_pointer()
+                        .hover(|s| s.opacity(0.8))
+                        .on_click(cx.listener(move |this, _, _, cx| this.choose(id.clone(), cx)))
+                        .child(icon(glyph, 22., title_color))
+                        .child(
+                            text(title, 16., title_color)
+                                .font_weight(FontWeight::MEDIUM)
+                                .truncate(),
+                        ),
+                )
+                .when(d.needs_pairing && !d.active, |s| {
+                    s.child(icon("lock", 15., title_color))
+                })
+                .when(!self.selecting, |s| {
+                    s.child(
                         row()
-                            .justify_center()
-                            .size(px(35.))
-                            .rounded(px(13.))
-                            .bg(rgba(0xffffff15))
-                            .child(icon(glyph, 22., c)),
-                    )
-                    .child(
-                        col()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(1.))
+                            .id(("controls", i))
+                            .cursor_pointer()
+                            .rounded_full()
+                            .h(px(32.))
+                            .px(px(6.))
+                            .gap(px(5.))
+                            .hover(|s| s.bg(rgba(0xffffff26)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.controls = (!expanded).then(|| control.clone());
+                                cx.notify();
+                            }))
+                            .child(icon(
+                                if d.muted { "mute" } else { "volume" },
+                                15.,
+                                title_color,
+                            ))
                             .child(
-                                text(title, 15., WHITE)
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .truncate(),
-                            )
-                            .child(text(sub.to_owned(), 12., DIM).truncate()),
-                    )
-                    .when(d.needs_pairing && !d.active, |s| {
-                        s.child(icon("lock", 16., ACCENT))
-                    })
-                    .when(d.running && d.active, |s| {
-                        s.child(
-                            row().gap(px(2.)).mr(px(4.)).children(
-                                [7., 14., 10., 17., 7.].into_iter().map(|h| {
-                                    div().h(px(h)).w(px(2.5)).rounded_full().bg(rgb(ACCENT))
-                                }),
+                                text(format!("{level}%"), 12., title_color)
+                                    .font_weight(FontWeight::MEDIUM),
                             ),
-                        )
-                    })
-                    .child(
-                        row()
-                            .justify_center()
-                            .size(px(22.))
+                    )
+                })
+                .when(selected, |s| s.child(icon("check", 18., INK)))
+                .when(self.selecting && !selected, |s| {
+                    s.child(
+                        div()
+                            .size(px(18.))
                             .rounded_full()
                             .border_1()
-                            .border_color(if selected {
-                                rgba(0xb1f5d5ff)
-                            } else {
-                                rgba(0xffffff66)
-                            })
-                            .when(selected, |s| {
-                                s.bg(rgb(ACCENT)).child(icon("check", 16., 0x071d38))
-                            }),
-                    ),
-            )
-            .child(self.slider(d, i, cx))
+                            .border_color(rgba(0xffffff88)),
+                    )
+                }),
+        );
+        if expanded {
+            tile = tile.child(self.slider(d, i, cx).px(px(8.)));
+        }
+        tile
     }
 }

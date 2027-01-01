@@ -491,6 +491,7 @@ struct Panel {
     page: Page,
     selecting: bool,
     selected: Vec<String>,
+    controls: Option<String>,
     drag: Option<(String, Bounds<Pixels>, u8)>,
     busy: bool,
 }
@@ -724,9 +725,9 @@ impl Render for Panel {
         };
         div()
             .size_full()
-            .rounded(px(22.))
+            .rounded(px(32.))
             .border_1()
-            .border_color(rgba(0xffffff38))
+            .border_color(rgba(0xffffff40))
             .bg(frost())
             .p(px(15.))
             .flex()
@@ -899,6 +900,7 @@ fn popup(x: i32, y: i32) {
                         busy: false,
                         selected: vec![],
                         selecting: false,
+                        controls: None,
                         drag: None,
                         focus,
                     }

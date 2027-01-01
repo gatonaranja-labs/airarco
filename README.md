@@ -37,7 +37,7 @@ Open a compatible display and choose **Solo audio**. On Linux, when a paired Air
 
 ## Multiroom
 
-Use **Reproducir en ambos** or **Agrupar salidas** on Linux and **Varias salidas** on Windows. The tray menu also offers **Reproducir en todos**. Each destination must be accessible to the platform's audio backend. Pairing or access restrictions still apply.
+Use **Reproducir en ambos** or **Agrupar salidas** on Linux and **Varias salidas** on Windows. The tray menu also offers **Reproducir en todos**. A checkmark identifies active outputs and the light fill indicates volume. Click the percentage to adjust or mute an output without switching rooms. Each destination must be accessible to the platform's audio backend. Pairing or access restrictions still apply.
 
 AirArco recognizes [AirPlay group advertisements](https://github.com/lmcgartland/airplay2-rs/blob/master/AIRPLAY_2_SPEC.md) by group UUID (`gid`). If two or more outputs match unambiguously, the panel and tray offer a shortcut with the available count and the public name when available. The shortcut selects those outputs. It does not change the receiver's own groups. You can also combine independent outputs without any group metadata.
 
@@ -74,7 +74,7 @@ The sender uses [cidermill-airplay](https://crates.io/crates/cidermill-airplay/0
 Download [airarco-windows-x86_64.zip](https://github.com/gatonaranja-labs/airarco/releases/latest/download/airarco-windows-x86_64.zip), extract the folder and open `airarco.exe`. Use the source build below for the unified controls until the next release.
 
 1. Click the tray icon to discover nearby speakers. For system audio, leave **Ajustes → Fuente de audio** on **Salida predeterminada**. To isolate an application, choose an existing virtual playback device and direct that application to the same device in Windows Volume Mixer. Source selection lasts for the tray session.
-2. Click a speaker or use **Varias salidas**, select speakers, then choose **Reproducir en…**. Drag the level or click the speaker symbol to mute. Closing the popup keeps audio playing. Click **Este equipo** or use **Detener audio** in the tray menu to stop capture.
+2. Click a speaker or use **Varias salidas**, select speakers, then choose **Reproducir en…**. Click the volume percentage to reveal the slider and mute button. Closing the popup keeps audio playing. Click **Este equipo** or use **Detener audio** in the tray menu to stop capture.
 3. **Preferir grupos nativos** uses one AirPlay stream and local group controls when every selected room is identified. The first selected room normally leads. Grouping may interrupt TV sound. Stopping releases rooms added by AirArco that still belong to its group. Use **Detener y separar grupo** to retry if a room was offline. Pre-existing groups and external playback queues are not recreated.
 4. For tray updates, choose **Ajustes → Instalar para este usuario** once from the portable copy. AirArco copies the executable into `%LOCALAPPDATA%\Programs\AirArco` without overwriting an existing install, then restarts in the tray. Use this installed copy or enable **Iniciar con Windows**. **Búsqueda automática** checks stable GitHub releases at startup and daily. Choose **Actualizar a v…** from Settings or the right-click menu to download, verify and restart. Stop active sessions before updating. A failed launch restores the previous executable. No administrator access or GitHub login is needed.
 
@@ -146,7 +146,7 @@ In-app installation is for the user-owned executable at `~/.local/bin/airarco` o
 
 The tray uses the unboxed AirArco symbol in seven sizes. Set `AIRARCO_PANEL=light` or `AIRARCO_PANEL=dark` when starting the agent if the panel background differs from the desktop color scheme. Launchers use the separate navy and mint icon. The brand assets come from the AirArco Resonance kit.
 
-AirArco uses StatusNotifierItem over D-Bus when available. X11 requests placement at the tray click when the host supplies coordinates. On Wayland only compositors exposing compatible placement protocols, such as Plasma, can anchor this panel directly to the icon. Other compositors choose the position. You can move the panel by dragging its title where the window manager permits. The dark glass surface stays readable when desktop blur is unavailable.
+AirArco uses StatusNotifierItem over D-Bus when available. X11 requests placement at the tray click when the host supplies coordinates. On Wayland only compositors exposing compatible placement protocols, such as Plasma, can anchor this panel directly to the icon. Other compositors choose the position. You can move the panel by dragging its title where the window manager permits. The glass panel takes its tint from the desktop. The blur depends on compositor support and desktop effects settings. File, URL and credential prompts draw their own window controls.
 
 ## Linux audio and discovery
 
