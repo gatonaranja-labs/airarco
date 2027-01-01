@@ -503,7 +503,12 @@ pub fn run() -> anyhow::Result<()> {
         let bounds = Bounds::centered(None, size(px(394.), px(268.)), cx);
         let opts = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
+            // The prompt draws its own header, drag area and close button.
+            // GPUI otherwise asks Wayland for a second, compositor-owned frame.
             titlebar: None,
+            window_decorations: Some(WindowDecorations::Client),
+            #[cfg(windows)]
+            kind: WindowKind::PopUp,
             app_id: Some("airarco".into()),
             window_background: WindowBackgroundAppearance::Blurred,
             is_resizable: false,
